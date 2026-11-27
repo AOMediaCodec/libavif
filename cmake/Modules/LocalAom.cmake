@@ -1,4 +1,4 @@
-set(AVIF_AOM_GIT_TAG v3.15.3)
+set(AVIF_AOM_GIT_TAG b141d9c45db236335351c8a4b2a14b3ade27c937) # v3.15.3
 
 set(AOM_EXT_SOURCE_DIR "${AVIF_SOURCE_DIR}/ext/aom")
 set(LIB_FILENAME "${AOM_EXT_SOURCE_DIR}/build.libavif/${CMAKE_STATIC_LIBRARY_PREFIX}aom${CMAKE_STATIC_LIBRARY_SUFFIX}")
@@ -67,15 +67,8 @@ else()
         endforeach()
     endfunction()
 
-    FetchContent_Declare(
-        libaom
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY "https://aomedia.googlesource.com/aom.git"
-        GIT_TAG ${AVIF_AOM_GIT_TAG}
-        GIT_PROGRESS ON
-        GIT_SHALLOW ON
-        UPDATE_COMMAND ""
-    )
+    avif_git_download_args(_aom_download_args "https://aomedia.googlesource.com/aom.git" "${AVIF_AOM_GIT_TAG}")
+    FetchContent_Declare(libaom EXCLUDE_FROM_ALL ${_aom_download_args})
 
     if(NOT AVIF_CODEC_AOM_DECODE)
         set(CONFIG_AV1_DECODER 0 CACHE INTERNAL "")

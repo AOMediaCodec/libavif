@@ -9,7 +9,10 @@
 : #     "C:\Program Files (x86)\Microsoft Visual Studio\2019\Professional\VC\Auxiliary\Build\vcvars64.bat"
 
 : # When updating the libgav1 version, make the same change to libgav1_android.sh.
-git clone -b v0.20.0 --depth 1 https://chromium.googlesource.com/codecs/libgav1
+: # v0.20.0
+git init -q libgav1
+git -C libgav1 fetch --depth 1 https://chromium.googlesource.com/codecs/libgav1 c05bf9be660cf170d7c26bd06bb42b3322180e58
+git -C libgav1 checkout -q FETCH_HEAD
 
 cmake -G Ninja -S libgav1 -B libgav1/build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DLIBGAV1_THREADPOOL_USE_STD_MUTEX=1 -DLIBGAV1_ENABLE_EXAMPLES=0 -DLIBGAV1_ENABLE_TESTS=0 -DLIBGAV1_MAX_BITDEPTH=12
 cmake --build libgav1/build --config Release --parallel

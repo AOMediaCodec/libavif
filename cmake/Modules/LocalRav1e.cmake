@@ -1,6 +1,6 @@
-set(AVIF_RAV1E_GIT_TAG v0.8.1)
-set(AVIF_CORROSION_GIT_TAG v0.6.1)
-set(AVIF_CARGOC_GIT_TAG v0.10.20)
+set(AVIF_RAV1E_GIT_TAG 1fe82de02510767539e89b2ee6fa846920ae2686) # v0.8.1
+set(AVIF_CORROSION_GIT_TAG 1499b14e4906a2890f5cee1547c8848db261753d) # v0.6.1
+set(AVIF_CARGOC_GIT_TAG 7e5a0379ccc3eed7346f01a7c589e141f3b719d6) # v0.10.20
 
 set(RAV1E_LIB_FILENAME
     "${AVIF_SOURCE_DIR}/ext/rav1e/build.libavif/usr/lib/${CMAKE_STATIC_LIBRARY_PREFIX}rav1e${CMAKE_STATIC_LIBRARY_SUFFIX}"
@@ -28,13 +28,8 @@ else()
         message(CHECK_START "libavif(AVIF_CODEC_RAV1E=LOCAL): fetching and configuring rav1e")
     endif()
 
-    FetchContent_Declare(
-        Corrosion
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY https://github.com/corrosion-rs/corrosion.git
-        GIT_TAG ${AVIF_CORROSION_GIT_TAG}
-        GIT_SHALLOW ON
-    )
+    avif_git_download_args(_corrosion_download_args "https://github.com/corrosion-rs/corrosion.git" "${AVIF_CORROSION_GIT_TAG}")
+    FetchContent_Declare(Corrosion EXCLUDE_FROM_ALL ${_corrosion_download_args})
 
     if(APPLE)
         if(CMAKE_OSX_ARCHITECTURES STREQUAL "arm64" OR CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
@@ -52,13 +47,8 @@ else()
     endif()
 
     if(NOT TARGET cargo-cinstall)
-        FetchContent_Declare(
-            cargoc
-            EXCLUDE_FROM_ALL
-            GIT_REPOSITORY https://github.com/lu-zero/cargo-c.git
-            GIT_TAG "${AVIF_CARGOC_GIT_TAG}"
-            GIT_SHALLOW ON
-        )
+        avif_git_download_args(_cargoc_download_args "https://github.com/lu-zero/cargo-c.git" "${AVIF_CARGOC_GIT_TAG}")
+        FetchContent_Declare(cargoc EXCLUDE_FROM_ALL ${_cargoc_download_args})
         FetchContent_MakeAvailable(cargoc)
 
         corrosion_import_crate(
@@ -69,13 +59,8 @@ else()
         set(CARGO_CINSTALL $<TARGET_FILE:cargo-cinstall>)
     endif()
 
-    FetchContent_Declare(
-        rav1e
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY https://github.com/xiph/rav1e.git
-        GIT_TAG "${AVIF_RAV1E_GIT_TAG}"
-        GIT_SHALLOW ON
-    )
+    avif_git_download_args(_rav1e_download_args "https://github.com/xiph/rav1e.git" "${AVIF_RAV1E_GIT_TAG}")
+    FetchContent_Declare(rav1e EXCLUDE_FROM_ALL ${_rav1e_download_args})
     FetchContent_MakeAvailable(rav1e)
 
     set(RAV1E_LIB_FILENAME

@@ -1,4 +1,4 @@
-set(AVIF_FUZZTEST_TAG "2026-06-29")
+set(AVIF_FUZZTEST_TAG "704efb341c23011cab2a750efcdd16ad04882c80") # 2026-06-29
 
 set(FUZZTEST_SOURCE_DIR "${AVIF_SOURCE_DIR}/ext/fuzztest")
 
@@ -11,11 +11,10 @@ else()
 
     message(CHECK_START "libavif(AVIF_FUZZTEST=LOCAL): configuring fuzztest")
 
+    avif_git_download_args(_fuzztest_download_args "https://github.com/google/fuzztest.git" "${AVIF_FUZZTEST_TAG}")
     FetchContent_Declare(
         fuzztest
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY "https://github.com/google/fuzztest.git"
-        GIT_TAG "${AVIF_FUZZTEST_TAG}"
+        EXCLUDE_FROM_ALL ${_fuzztest_download_args}
         # Fixes for https://github.com/google/fuzztest/issues/1124
         PATCH_COMMAND
             sed -i.bak -e "s/-fsanitize=address//g" cmake/FuzzTestFlagSetup.cmake && sed -i.bak -e "s/-DADDRESS_SANITIZER//g"

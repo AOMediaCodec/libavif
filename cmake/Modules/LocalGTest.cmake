@@ -1,4 +1,4 @@
-set(AVIF_GTEST_GIT_TAG v1.17.0)
+set(AVIF_GTEST_GIT_TAG 52eb8108c5bdec04579160ae17225d66034bd723) # v1.17.0
 
 set(GTest_FOUND ON CACHE BOOL "")
 set(GTEST_INCLUDE_DIRS ${AVIF_SOURCE_DIR}/ext/googletest/googletest/include)
@@ -32,13 +32,8 @@ else()
         message(CHECK_START "libavif(AVIF_GTEST=LOCAL): fetching and configuring googletest")
     endif()
 
-    FetchContent_Declare(
-        googletest
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY https://github.com/google/googletest.git
-        GIT_TAG ${AVIF_GTEST_GIT_TAG}
-        GIT_SHALLOW ON
-    )
+    avif_git_download_args(_gtest_download_args "https://github.com/google/googletest.git" "${AVIF_GTEST_GIT_TAG}")
+    FetchContent_Declare(googletest EXCLUDE_FROM_ALL ${_gtest_download_args})
     set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
     set(BUILD_GMOCK OFF CACHE BOOL "" FORCE)
 

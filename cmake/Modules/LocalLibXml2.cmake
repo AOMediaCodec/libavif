@@ -1,4 +1,4 @@
-set(AVIF_LIBXML_GIT_TAG "v2.15.3")
+set(AVIF_LIBXML_GIT_TAG "c94eb0210183b9d7cb43f8e7fddc6be55843ef49") # v2.15.3
 
 # First, whether the library exists.
 set(PREFIXES "lib")
@@ -42,14 +42,8 @@ set(LIBXML2_WITH_PYTHON OFF CACHE INTERNAL "-")
 set(LIBXML2_WITH_TESTS OFF CACHE INTERNAL "-")
 set(LIBXML2_WITH_ZLIB OFF CACHE INTERNAL "-")
 
-FetchContent_Declare(
-    libxml2
-    EXCLUDE_FROM_ALL
-    GIT_REPOSITORY "https://github.com/GNOME/libxml2.git"
-    GIT_TAG "${AVIF_LIBXML_GIT_TAG}"
-    GIT_SHALLOW ON
-    UPDATE_COMMAND ""
-)
+avif_git_download_args(_libxml2_download_args "https://github.com/GNOME/libxml2.git" "${AVIF_LIBXML_GIT_TAG}")
+FetchContent_Declare(libxml2 EXCLUDE_FROM_ALL ${_libxml2_download_args})
 
 avif_fetchcontent_makeavailable_cmake(libxml2)
 

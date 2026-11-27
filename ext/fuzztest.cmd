@@ -7,10 +7,11 @@
 : # If you're running this on Windows, be sure you've already run this (from your VC2019 install dir):
 : #     "C:\Program Files (x86)\Microsoft Visual Studio\2019\Professional\VC\Auxiliary\Build\vcvars64.bat"
 
-git clone https://github.com/google/fuzztest.git
-cd fuzztest
 : # There is no tagged release as of 2025/01/08. Pick the latest commit that works.
-git checkout 8fdc787e8c64066619b69f3ee9d168c00aeddab2
+git init -q fuzztest
+git -C fuzztest fetch --depth 1 https://github.com/google/fuzztest.git 8fdc787e8c64066619b69f3ee9d168c00aeddab2
+git -C fuzztest checkout -q FETCH_HEAD
+cd fuzztest
 : # Fixes for https://github.com/google/fuzztest/issues/1124
 sed -i 's/-fsanitize=address//g' ./cmake/FuzzTestFlagSetup.cmake
 sed -i 's/-DADDRESS_SANITIZER//g' ./cmake/FuzzTestFlagSetup.cmake

@@ -1,4 +1,5 @@
-set(AVIF_SVT_GIT_TAG "v4.2.0")
+set(AVIF_SVT_UPSTREAM_TAG "v4.2.0")
+set(AVIF_SVT_GIT_TAG "9292ec8e32bce26f781f277ec8739b53426c4300") # ${AVIF_SVT_UPSTREAM_TAG}
 
 set(LIB_FILENAME "${AVIF_SOURCE_DIR}/ext/SVT-AV1/Bin/Release/${AVIF_LIBRARY_PREFIX}SvtAv1Enc${CMAKE_STATIC_LIBRARY_SUFFIX}")
 
@@ -35,14 +36,16 @@ else()
         endif()
     endif()
 
+    # Shallow-fetching by raw SHA-1 does not fetch git tags, which causes SVT-AV1's
+    # build to report a bare commit hash via `git describe` instead of "${AVIF_SVT_UPSTREAM_TAG}".
+    # Pass the release tag so avifCodecVersions() reports "svt [enc]:${AVIF_SVT_UPSTREAM_TAG}..." as
+    # expected by avifenc's lossless version check.
+    avif_git_download_args(
+        _svt_download_args "https://gitlab.com/AOMediaCodec/SVT-AV1.git" "${AVIF_SVT_GIT_TAG}" "${AVIF_SVT_UPSTREAM_TAG}"
+    )
     FetchContent_Declare(
-        svt
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY "https://gitlab.com/AOMediaCodec/SVT-AV1.git"
-        GIT_TAG "${AVIF_SVT_GIT_TAG}"
-        UPDATE_COMMAND ""
-        GIT_SHALLOW ON
-        # See https://github.com/AOMediaCodec/libavif/issues/3255.
+        svt EXCLUDE_FROM_ALL ${_svt_download_args}
+            # See https://github.com/AOMediaCodec/libavif/issues/3255.
         PATCH_COMMAND git apply ${AVIF_SOURCE_DIR}/cmake/Modules/LocalSvt.diff
     )
 

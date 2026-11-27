@@ -19,13 +19,8 @@ else()
         message(CHECK_START "libavif(libargparse): fetching and configuring libargparse")
     endif()
 
-    FetchContent_Declare(
-        libargparse
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY "https://github.com/kmurray/libargparse.git"
-        GIT_TAG ${AVIF_LIBARGPARSE_GIT_TAG}
-        UPDATE_COMMAND ""
-    )
+    avif_git_download_args(_libargparse_download_args "https://github.com/kmurray/libargparse.git" "${AVIF_LIBARGPARSE_GIT_TAG}")
+    FetchContent_Declare(libargparse EXCLUDE_FROM_ALL ${_libargparse_download_args})
     avif_fetchcontent_makeavailable_cmake(libargparse)
 
     message(CHECK_PASS "complete")

@@ -1,4 +1,4 @@
-set(AVIF_LIBSHARPYUV_GIT_TAG v1.6.0)
+set(AVIF_LIBSHARPYUV_GIT_TAG 4fa21912338357f89e4fd51cf2368325b59e9bd9) # v1.6.0
 
 set(LIB_FILENAME "${CMAKE_CURRENT_SOURCE_DIR}/ext/libwebp/build/libsharpyuv${CMAKE_STATIC_LIBRARY_SUFFIX}")
 if(EXISTS "${LIB_FILENAME}")
@@ -30,14 +30,8 @@ else()
     set(WEBP_BUILD_WEBPMUX OFF CACHE BOOL "")
     set(WEBP_BUILD_EXTRAS OFF CACHE BOOL "")
 
-    FetchContent_Declare(
-        libwebp
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY "https://chromium.googlesource.com/webm/libwebp"
-        GIT_TAG "${AVIF_LIBSHARPYUV_GIT_TAG}"
-        GIT_SHALLOW ON
-        UPDATE_COMMAND ""
-    )
+    avif_git_download_args(_libwebp_download_args "https://chromium.googlesource.com/webm/libwebp" "${AVIF_LIBSHARPYUV_GIT_TAG}")
+    FetchContent_Declare(libwebp EXCLUDE_FROM_ALL ${_libwebp_download_args})
 
     avif_fetchcontent_makeavailable_cmake(libwebp)
 

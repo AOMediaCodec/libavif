@@ -13,13 +13,13 @@ if [ $# -ne 1 ]; then
   exit 1
 fi
 
-git clone --single-branch https://chromium.googlesource.com/libyuv/libyuv
-
+# When changing the commit below to a newer version of libyuv, it is best to make sure it is being used by chromium,
+# because the test suite of chromium provides additional test coverage of libyuv.
+# It can be looked up at https://source.chromium.org/chromium/chromium/src/+/main:DEPS?q=libyuv.
+git init -q libyuv
+git -C libyuv fetch --depth 1 https://chromium.googlesource.com/libyuv/libyuv 26e56be0f984af3dae4d0c0ab7a0bac8ac20e1b0
+git -C libyuv checkout -q FETCH_HEAD
 cd libyuv
-: # When changing the commit below to a newer version of libyuv, it is best to make sure it is being used by chromium,
-: # because the test suite of chromium provides additional test coverage of libyuv.
-: # It can be looked up at https://source.chromium.org/chromium/chromium/src/+/main:DEPS?q=libyuv.
-git checkout 26e56be0f
 
 mkdir build
 cd build

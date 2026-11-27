@@ -10,7 +10,10 @@
 : #
 : # On a successful local build, rav1e/build.libavif/ should contain the necessary headers and static library.
 
-git clone -b v0.8.1 --depth 1 https://github.com/xiph/rav1e.git
+: # v0.8.1
+git init -q rav1e
+git -C rav1e fetch --depth 1 https://github.com/xiph/rav1e.git 1fe82de02510767539e89b2ee6fa846920ae2686
+git -C rav1e checkout -q FETCH_HEAD
 
 cd rav1e
 cargo install --locked cargo-c
