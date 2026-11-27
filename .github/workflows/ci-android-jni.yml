@@ -36,12 +36,15 @@ jobs:
           cache-jdk: false
           distribution: "temurin"
           java-version: 17
-      - name: Download and Setup the Android SDK
-        uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4.0.4
       - name: Install CMake in the Android SDK
-        # This is the same version of cmake that is found in build.gradle. This
-        # will be used to build libavif and the JNI bindings.
-        run: sdkmanager "cmake;3.22.1"
+        # Use the runner's preinstalled Android SDK instead of re-downloading
+        # cmdline-tools and platform-tools via setup-android.
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "${SDKMANAGER}" --licenses >/dev/null
+          if [[ ! -d "${ANDROID_HOME}/cmake/3.22.1" ]]; then
+            "${SDKMANAGER}" "cmake;3.22.1"
+          fi
       - name: Build the libavif JNI Wrapper
         working-directory: android_jni
         run: |
