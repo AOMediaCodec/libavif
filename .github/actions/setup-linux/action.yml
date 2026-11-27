@@ -40,6 +40,9 @@ inputs:
   oldest-cmake:
     description: "Can take the values: true, false"
     default: "false"
+  prebuild-rav1e:
+    description: "Whether to prebuild and cache rav1e into runner.temp/rav1e"
+    default: "true"
   zlibpng:
     description: "Can take the values: OFF, LOCAL, SYSTEM"
     default: "OFF"
@@ -121,12 +124,15 @@ runs:
       with:
         cache-ext: ${{ inputs.cache-ext }}
         extra-key: ${{ inputs.extra-cache-key }}
+        prebuild-rav1e: ${{ inputs.prebuild-rav1e }}
         use-meson: ${{ inputs.codec-dav1d == 'LOCAL' }}
         use-rust: ${{ inputs.codec-rav1e == 'LOCAL' }}
     - uses: ./.github/actions/setup-common
       with:
         codec-rav1e: ${{ inputs.codec-rav1e }}
         oldest-cmake: ${{ inputs.oldest-cmake }}
+        prebuild-rav1e: ${{ inputs.prebuild-rav1e }}
+        rav1e-cache-hit: ${{ steps.cache.outputs.rav1e-cache-hit }}
 
     - name: Set GCC & G++ compiler
       if: ${{ inputs.gcc-version != '' }}

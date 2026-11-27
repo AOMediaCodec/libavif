@@ -142,3 +142,4 @@ runs:
     - uses: ./.github/actions/setup-common
       with:
         codec-rav1e: ${{ inputs.codec-rav1e }}
+        rav1e-cache-hit: ${{ steps.cache.outputs.rav1e-cache-hit }}

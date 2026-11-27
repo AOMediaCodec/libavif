@@ -2,15 +2,18 @@ set(AVIF_RAV1E_GIT_TAG 1fe82de02510767539e89b2ee6fa846920ae2686) # v0.8.1
 set(AVIF_CORROSION_GIT_TAG 1499b14e4906a2890f5cee1547c8848db261753d) # v0.6.1
 set(AVIF_CARGOC_GIT_TAG 7e5a0379ccc3eed7346f01a7c589e141f3b719d6) # v0.10.20
 
-set(RAV1E_LIB_FILENAME
-    "${AVIF_SOURCE_DIR}/ext/rav1e/build.libavif/usr/lib/${CMAKE_STATIC_LIBRARY_PREFIX}rav1e${CMAKE_STATIC_LIBRARY_SUFFIX}"
-)
+if(DEFINED ENV{AVIF_RAV1E_PREFIX})
+    set(RAV1E_PREFIX "$ENV{AVIF_RAV1E_PREFIX}")
+else()
+    set(RAV1E_PREFIX "${AVIF_SOURCE_DIR}/ext/rav1e/build.libavif/usr")
+endif()
+set(RAV1E_LIB_FILENAME "${RAV1E_PREFIX}/lib/${CMAKE_STATIC_LIBRARY_PREFIX}rav1e${CMAKE_STATIC_LIBRARY_SUFFIX}")
 
 if(EXISTS "${RAV1E_LIB_FILENAME}")
     message(STATUS "libavif(AVIF_CODEC_RAV1E=LOCAL): compiled rav1e library found at ${RAV1E_LIB_FILENAME}")
     add_library(rav1e::rav1e STATIC IMPORTED)
     set_target_properties(rav1e::rav1e PROPERTIES IMPORTED_LOCATION "${RAV1E_LIB_FILENAME}" IMPORTED_SONAME rav1e AVIF_LOCAL ON)
-    target_include_directories(rav1e::rav1e INTERFACE "${AVIF_SOURCE_DIR}/ext/rav1e/build.libavif/usr/include/rav1e")
+    target_include_directories(rav1e::rav1e INTERFACE "${RAV1E_PREFIX}/include/rav1e")
     if(WIN32)
         target_link_libraries(rav1e::rav1e INTERFACE kernel32 ntdll userenv ws2_32 bcrypt dbghelp synchronization)
     elseif(UNIX AND NOT APPLE)
