@@ -1848,6 +1848,117 @@ TEST(GainMapTest, ApplyGainMapNaN) {
   avifRGBImageFreePixels(&toneMap);
 }
 
+// Verifies that computing and applying gain maps with HLG images uses the
+// BT.2100 luminance-based OOTF / Inverse OOTF (regression test for #3503).
+TEST(GainMapTest, ComputeAndApplyGainMapWithHLG) {
+  constexpr uint32_t kNumColors = 3;
+  // Replicate each color so avifFindMinMaxWithoutOutliers() keeps all of them.
+  constexpr uint32_t kHeight = 4;
+
+  // Saturated BT.2020 HLG signals and expected BT.2100 Table 5 linear values.
+  const float kHlgSignals[kNumColors][3] = {
+      {0.6007f, 0.2672f, 0.1466f},
+      {0.2329f, 0.2680f, 0.6666f},
+      {0.0000f, 0.0000f, 1.0000f},  // Pure BT.2020 blue: ~568 nits.
+  };
+  const float kExpectedLinear[kNumColors][3] = {
+      {0.3478f, 0.0645f, 0.0194f},
+      {0.0446f, 0.0590f, 0.4315f},
+      {0.0000f, 0.0000f, 2.7997f},
+  };
+
+  ImagePtr yuv_template(
+      avifImageCreate(kNumColors, kHeight, 10, AVIF_PIXEL_FORMAT_YUV444));
+  ASSERT_NE(yuv_template, nullptr);
+  testutil::AvifRgbImage sdr_base(yuv_template.get(), 16, AVIF_RGB_FORMAT_RGB);
+  testutil::AvifRgbImage hlg_alt(yuv_template.get(), 16, AVIF_RGB_FORMAT_RGB);
+
+  avifRGBColorSpaceInfo rgb_info;
+  ASSERT_TRUE(avifGetRGBColorSpaceInfo(&sdr_base, &rgb_info));
+  for (uint32_t y = 0; y < kHeight; ++y) {
+    for (uint32_t x = 0; x < kNumColors; ++x) {
+      const float sdr_rgba[4] = {0.5f, 0.5f, 0.5f, 1.0f};
+      const float hlg_rgba[4] = {kHlgSignals[x][0], kHlgSignals[x][1],
+                                 kHlgSignals[x][2], 1.0f};
+      avifSetRGBAPixel(&sdr_base, x, y, &rgb_info, sdr_rgba);
+      avifSetRGBAPixel(&hlg_alt, x, y, &rgb_info, hlg_rgba);
+    }
+  }
+
+  GainMapPtr gain_map(avifGainMapCreate());
+  ASSERT_NE(gain_map, nullptr);
+  gain_map->image =
+      avifImageCreate(kNumColors, kHeight, 12, AVIF_PIXEL_FORMAT_YUV444);
+  ASSERT_NE(gain_map->image, nullptr);
+  gain_map->image->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_IDENTITY;
+
+  avifDiagnostics diag;
+  ASSERT_EQ(avifRGBImageComputeGainMap(&sdr_base, AVIF_COLOR_PRIMARIES_BT2020,
+                                       AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                       &hlg_alt, AVIF_COLOR_PRIMARIES_BT2020,
+                                       AVIF_TRANSFER_CHARACTERISTICS_HLG,
+                                       gain_map.get(), &diag),
+            AVIF_RESULT_OK)
+      << diag.error;
+
+  const float alt_headroom =
+      static_cast<float>(gain_map->alternateHdrHeadroom.n) /
+      gain_map->alternateHdrHeadroom.d;
+
+  // Apply to PQ BT.2020 and verify linear values and MaxCLL (~568 nits, not
+  // 1000 nits from per-channel OOTF).
+  avifRGBImage pq_out = {};
+  pq_out.depth = 16;
+  pq_out.format = AVIF_RGB_FORMAT_RGB;
+  avifContentLightLevelInformationBox clli = {};
+  ASSERT_EQ(avifRGBImageApplyGainMap(
+                &sdr_base, AVIF_COLOR_PRIMARIES_BT2020,
+                AVIF_TRANSFER_CHARACTERISTICS_SRGB, gain_map.get(),
+                alt_headroom, AVIF_COLOR_PRIMARIES_BT2020,
+                AVIF_TRANSFER_CHARACTERISTICS_PQ, &pq_out, &clli, &diag),
+            AVIF_RESULT_OK)
+      << diag.error;
+  EXPECT_NEAR(clli.maxCLL, 568, 5);
+
+  avifTransferFunction pq_to_linear;
+  avifTransferFunctionInitGammaToLinear(&pq_to_linear,
+                                        AVIF_TRANSFER_CHARACTERISTICS_PQ,
+                                        AVIF_COLOR_PRIMARIES_BT2020);
+  avifRGBColorSpaceInfo out_info;
+  ASSERT_TRUE(avifGetRGBColorSpaceInfo(&pq_out, &out_info));
+  for (uint32_t x = 0; x < kNumColors; ++x) {
+    float pixel[4];
+    avifGetRGBAPixel(&pq_out, x, 0, &out_info, pixel);
+    avifTransferFunctionApply(&pq_to_linear, pixel);
+    for (int c = 0; c < 3; ++c) {
+      EXPECT_NEAR(pixel[c], kExpectedLinear[x][c], 0.01f);
+    }
+  }
+  avifRGBImageFreePixels(&pq_out);
+
+  // Apply back to HLG BT.2020 and verify round-trip.
+  avifRGBImage hlg_out = {};
+  hlg_out.depth = 16;
+  hlg_out.format = AVIF_RGB_FORMAT_RGB;
+  ASSERT_EQ(avifRGBImageApplyGainMap(&sdr_base, AVIF_COLOR_PRIMARIES_BT2020,
+                                     AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                     gain_map.get(), alt_headroom,
+                                     AVIF_COLOR_PRIMARIES_BT2020,
+                                     AVIF_TRANSFER_CHARACTERISTICS_HLG,
+                                     &hlg_out, /*clli=*/nullptr, &diag),
+            AVIF_RESULT_OK)
+      << diag.error;
+  ASSERT_TRUE(avifGetRGBColorSpaceInfo(&hlg_out, &out_info));
+  for (uint32_t x = 0; x < kNumColors; ++x) {
+    float pixel[4];
+    avifGetRGBAPixel(&hlg_out, x, 0, &out_info, pixel);
+    for (int c = 0; c < 3; ++c) {
+      EXPECT_NEAR(pixel[c], kHlgSignals[x][c], 0.005f);
+    }
+  }
+  avifRGBImageFreePixels(&hlg_out);
+}
+
 }  // namespace
 }  // namespace avif
 

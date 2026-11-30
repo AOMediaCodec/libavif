@@ -107,15 +107,31 @@ uint64_t avifNTOH64(uint64_t l);
 
 void avifCalcYUVCoefficients(const avifImage * image, float * outR, float * outG, float * outB);
 
-typedef float (*avifTransferFunction)(float);
-// Returns a function to map from gamma-encoded values in the [0.0, 1.0] range to linear extended SDR values.
-// Extended SDR values are in [0.0, 1.0] for SDR transfer chracteristics (all transfer characteristics except PQ and HLG)
-// and can go beyond 1.0 for HDR transfer characteristics:
+typedef float (*avifTransferChannelFunction)(float);
+typedef void (*avifTransferRGBFunction)(float rgb[3], const float yCoeffs[3]);
+
+// Represents a transfer function mapping RGB pixels in place between gamma-encoded
+// values in [0.0, 1.0] and linear extended SDR values.
+// Extended SDR values are in [0.0, 1.0] for SDR transfer characteristics (all transfer
+// characteristics except PQ and HLG) and can go beyond 1.0 for HDR transfer characteristics:
 // - For AVIF_TRANSFER_CHARACTERISTICS_PQ, the linear range is [0.0, 10000/203]
 // - For AVIF_TRANSFER_CHARACTERISTICS_HLG, the linear range is [0.0, 1000/203]
-avifTransferFunction avifTransferCharacteristicsGetGammaToLinearFunction(avifTransferCharacteristics atc);
-// Same as above in the opposite direction. toGamma(toLinear(v)) ~= v.
-avifTransferFunction avifTransferCharacteristicsGetLinearToGammaFunction(avifTransferCharacteristics atc);
+// HLG couples all three RGB channels via the BT.2100 Reference OOTF / Inverse OOTF using
+// luminance weights derived from the color primaries.
+typedef struct avifTransferFunction
+{
+    // Exactly one of 'perChannelFunc' or 'rgbFunc' is non-NULL.
+    avifTransferChannelFunction perChannelFunc;
+    avifTransferRGBFunction rgbFunc;
+    float yCoeffs[3]; // Luminance weights (kr, kg, kb) for RGB-coupled transfer functions (HLG).
+} avifTransferFunction;
+
+// Initializes 'tf' to map RGB pixels from gamma-encoded [0.0, 1.0] values to linear extended SDR values.
+void avifTransferFunctionInitGammaToLinear(avifTransferFunction * tf, avifTransferCharacteristics atc, avifColorPrimaries colorPrimaries);
+// Same as above in the opposite direction.
+void avifTransferFunctionInitLinearToGamma(avifTransferFunction * tf, avifTransferCharacteristics atc, avifColorPrimaries colorPrimaries);
+// Applies 'tf' in place to an RGB pixel (if an RGBA array is passed, alpha is untouched).
+void avifTransferFunctionApply(const avifTransferFunction * tf, float rgb[3]);
 
 // Computes the RGB->YUV conversion coefficients kr, kg, kb, such that Y=kr*R+kg*G+kb*B.
 void avifColorPrimariesComputeYCoeffs(avifColorPrimaries colorPrimaries, float coeffs[3]);

@@ -209,8 +209,8 @@ struct avifTransferCharacteristicsTable
 {
     avifTransferCharacteristics transferCharacteristicsEnum;
     const char * name;
-    avifTransferFunction toLinear;
-    avifTransferFunction toGamma;
+    avifTransferChannelFunction toLinear;
+    avifTransferChannelFunction toGamma;
 };
 
 static float avifToLinear709(float gamma)
@@ -434,39 +434,84 @@ static float avifToGammaSMPTE428(float linear)
     return powf(0.91655527974030934f * AVIF_MAX(linear, 0.0f), 1.0f / 2.6f);
 }
 
-// Formula from ITU-R BT.2100-2
-// Assumes Lw=1000 (max display luminance in nits).
-// For simplicity, approximates Ys (which should be 0.2627*r+0.6780*g+0.0593*b)
-// to the input value (r, g, or b depending on the current channel).
-static float avifToLinearHLG(float gamma)
+#define HLG_OOTF_GAMMA 1.2f
+#define HLG_A 0.17883277f
+#define HLG_B 0.28466892f // 1 - 4 * a
+#define HLG_C 0.55991073f // 0.5 - a * ln(4 * a)
+
+// HLG Inverse OETF (Table 5 in ITU-R BT.2100).
+// Maps a non-linear HLG signal E' in [0.0, 1.0] to scene-referred linear light E_S in [0.0, 1.0].
+static float avifHLGInverseOETF(float gamma)
 {
-    // Inverse OETF followed by the OOTF, see Table 5 in ITU-R BT.2100-2 page 7.
-    // Note that this differs slightly from  ITU-T H.273 which doesn't use the OOTF.
-    if (gamma < 0.0f) {
+    if (!(gamma > 0.0f)) {
         return 0.0f;
-    }
-    float linear = 0.0f;
-    if (gamma <= 0.5f) {
-        linear = powf((gamma * gamma) * (1.0f / 3.0f), 1.2f);
+    } else if (gamma <= 0.5f) {
+        return (gamma * gamma) * (1.0f / 3.0f);
+    } else if (gamma < 1.0f) {
+        return (expf((gamma - HLG_C) / HLG_A) + HLG_B) / 12.0f;
     } else {
-        linear = powf((expf((gamma - 0.55991073f) / 0.17883277f) + 0.28466892f) / 12.0f, 1.2f);
+        return 1.0f;
     }
-    // Scale so that SDR white is 1.0 (extended SDR).
-    return linear * HLG_PEAK_LUMINANCE_NITS / SDR_WHITE_NITS;
 }
 
-static float avifToGammaHLG(float linear)
+// HLG Reference OETF (Table 5 in ITU-R BT.2100).
+// Maps scene-referred linear light E_S in [0.0, 1.0] to a non-linear HLG signal E' in [0.0, 1.0].
+static float avifHLGOETF(float linear)
 {
-    // Scale from extended SDR range to [0.0, 1.0].
-    linear = AVIF_CLAMP(linear * SDR_WHITE_NITS / HLG_PEAK_LUMINANCE_NITS, 0.0f, 1.0f);
-    // Inverse OOTF followed by OETF see Table 5 and Note 5i in ITU-R BT.2100-2 page 7-8.
-    linear = powf(linear, 1.0f / 1.2f);
-    if (linear < 0.0f) {
+    if (!(linear > 0.0f)) {
         return 0.0f;
     } else if (linear <= (1.0f / 12.0f)) {
         return sqrtf(3.0f * linear);
+    } else if (linear < 1.0f) {
+        return HLG_A * logf(12.0f * linear - HLG_B) + HLG_C;
     } else {
-        return 0.17883277f * logf(12.0f * linear - 0.28466892f) + 0.55991073f;
+        return 1.0f;
+    }
+}
+
+// HLG Reference EOTF (Inverse OETF followed by Reference OOTF, Table 5 in ITU-R BT.2100).
+// Assumes nominal peak display luminance Lw = 1000 nits (gamma = 1.2, Lb = 0) and scales
+// display linear light so that SDR white (203 nits) is 1.0 (extended SDR).
+// Note that this differs from ITU-T H.273 which specifies the OETF without the OOTF.
+static void avifToLinearHLG(float rgb[3], const float yCoeffs[3])
+{
+    for (int c = 0; c < 3; ++c) {
+        rgb[c] = avifHLGInverseOETF(rgb[c]);
+    }
+
+    // Reference OOTF: F_D = alpha * Y_S^(gamma - 1) * E_S,
+    // where Y_S = kr * R_S + kg * G_S + kb * B_S.
+    const float ys = yCoeffs[0] * rgb[0] + yCoeffs[1] * rgb[1] + yCoeffs[2] * rgb[2];
+    const float scale = (ys > 0.0f) ? (powf(ys, HLG_OOTF_GAMMA - 1.0f) * (HLG_PEAK_LUMINANCE_NITS / SDR_WHITE_NITS)) : 0.0f;
+    for (int c = 0; c < 3; ++c) {
+        rgb[c] *= scale;
+    }
+}
+
+// HLG Inverse EOTF (Inverse OOTF followed by OETF, Table 5 and Note 5i in ITU-R BT.2100).
+static void avifToGammaHLG(float rgb[3], const float yCoeffs[3])
+{
+    // Scale from extended SDR range to [0.0, 1.0] (1.0 = HLG_PEAK_LUMINANCE_NITS) and clamp.
+    const float invPeakScale = SDR_WHITE_NITS / HLG_PEAK_LUMINANCE_NITS;
+    for (int c = 0; c < 3; ++c) {
+        rgb[c] = AVIF_CLAMP(rgb[c] * invPeakScale, 0.0f, 1.0f);
+    }
+
+    // Inverse OOTF (Note 5i): E_S = Y_D^((1 - gamma) / gamma) * F_D,
+    // where Y_D = kr * R_D + kg * G_D + kb * B_D.
+    const float yd = yCoeffs[0] * rgb[0] + yCoeffs[1] * rgb[1] + yCoeffs[2] * rgb[2];
+    if (!(yd > 0.0f)) {
+        rgb[0] = 0.0f;
+        rgb[1] = 0.0f;
+        rgb[2] = 0.0f;
+        return;
+    }
+
+    const float scale = powf(yd, (1.0f - HLG_OOTF_GAMMA) / HLG_OOTF_GAMMA);
+    for (int c = 0; c < 3; ++c) {
+        // Scene-linear values can exceed 1.0 for bright saturated colors near peak luminance
+        // (e.g. pure BT.2020 blue at 1000 nits yields B_S ~= 1.60); avifHLGOETF() clamps to [0.0, 1.0].
+        rgb[c] = avifHLGOETF(rgb[c] * scale);
     }
 }
 
@@ -485,33 +530,57 @@ static const struct avifTransferCharacteristicsTable transferCharacteristicsTabl
     { AVIF_TRANSFER_CHARACTERISTICS_BT2020_10BIT, "10bit BT.2020", avifToLinear709, avifToGamma709 },
     { AVIF_TRANSFER_CHARACTERISTICS_BT2020_12BIT, "12bit BT.2020", avifToLinear709, avifToGamma709 },
     { AVIF_TRANSFER_CHARACTERISTICS_SMPTE2084, "SMPTE ST 2084 (PQ)", avifToLinearPQ, avifToGammaPQ },
-    { AVIF_TRANSFER_CHARACTERISTICS_SMPTE428, "SMPTE ST 428-1", avifToLinearSMPTE428, avifToGammaSMPTE428 },
-    { AVIF_TRANSFER_CHARACTERISTICS_HLG, "ARIB STD-B67 (HLG)", avifToLinearHLG, avifToGammaHLG }
+    { AVIF_TRANSFER_CHARACTERISTICS_SMPTE428, "SMPTE ST 428-1", avifToLinearSMPTE428, avifToGammaSMPTE428 }
+    // AVIF_TRANSFER_CHARACTERISTICS_HLG is handled separately because its BT.2100 OOTF
+    // couples all three RGB channels using color-primaries-dependent luminance weights.
 };
 
 static const int avifTransferCharacteristicsTableSize =
     sizeof(transferCharacteristicsTables) / sizeof(transferCharacteristicsTables[0]);
 
-avifTransferFunction avifTransferCharacteristicsGetGammaToLinearFunction(avifTransferCharacteristics atc)
+static const struct avifTransferCharacteristicsTable * avifFindTransferCharacteristics(avifTransferCharacteristics atc)
 {
     for (int i = 0; i < avifTransferCharacteristicsTableSize; ++i) {
-        const struct avifTransferCharacteristicsTable * const table = &transferCharacteristicsTables[i];
-        if (table->transferCharacteristicsEnum == atc) {
-            return table->toLinear;
+        if (transferCharacteristicsTables[i].transferCharacteristicsEnum == atc) {
+            return &transferCharacteristicsTables[i];
         }
     }
-    return avifToLinear709; // Provide a reasonable default.
+    return NULL;
 }
 
-avifTransferFunction avifTransferCharacteristicsGetLinearToGammaFunction(avifTransferCharacteristics atc)
+void avifTransferFunctionInitGammaToLinear(avifTransferFunction * tf, avifTransferCharacteristics atc, avifColorPrimaries colorPrimaries)
 {
-    for (int i = 0; i < avifTransferCharacteristicsTableSize; ++i) {
-        const struct avifTransferCharacteristicsTable * const table = &transferCharacteristicsTables[i];
-        if (table->transferCharacteristicsEnum == atc) {
-            return table->toGamma;
+    memset(tf, 0, sizeof(*tf));
+    if (atc == AVIF_TRANSFER_CHARACTERISTICS_HLG) {
+        tf->rgbFunc = avifToLinearHLG;
+        avifColorPrimariesComputeYCoeffs(colorPrimaries, tf->yCoeffs);
+        return;
+    }
+    const struct avifTransferCharacteristicsTable * const table = avifFindTransferCharacteristics(atc);
+    tf->perChannelFunc = (table != NULL) ? table->toLinear : avifToLinear709; // Provide a reasonable default.
+}
+
+void avifTransferFunctionInitLinearToGamma(avifTransferFunction * tf, avifTransferCharacteristics atc, avifColorPrimaries colorPrimaries)
+{
+    memset(tf, 0, sizeof(*tf));
+    if (atc == AVIF_TRANSFER_CHARACTERISTICS_HLG) {
+        tf->rgbFunc = avifToGammaHLG;
+        avifColorPrimariesComputeYCoeffs(colorPrimaries, tf->yCoeffs);
+        return;
+    }
+    const struct avifTransferCharacteristicsTable * const table = avifFindTransferCharacteristics(atc);
+    tf->perChannelFunc = (table != NULL) ? table->toGamma : avifToGamma709; // Provide a reasonable default.
+}
+
+void avifTransferFunctionApply(const avifTransferFunction * tf, float rgb[3])
+{
+    if (tf->rgbFunc != NULL) {
+        tf->rgbFunc(rgb, tf->yCoeffs);
+    } else {
+        for (int c = 0; c < 3; ++c) {
+            rgb[c] = tf->perChannelFunc(rgb[c]);
         }
     }
-    return avifToGamma709; // Provide a reasonable default.
 }
 
 void avifColorPrimariesComputeYCoeffs(avifColorPrimaries colorPrimaries, float coeffs[3])
