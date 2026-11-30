@@ -88,7 +88,9 @@ runs:
         New-Item -ItemType Directory -Force -Path $destDir | Out-Null
         Push-Location $srcDir
         try {
-          cargo cinstall --release --library-type=staticlib --prefix=/usr --destdir $destDir
+          # Pass --libdir=lib explicitly so cargo-c does not default to a distro
+          # multiarch path (e.g. usr/lib/x86_64-linux-gnu on Ubuntu) or lib64.
+          cargo cinstall --release --library-type=staticlib --prefix=/usr --libdir=lib --includedir=include --destdir $destDir
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         } finally {
           Pop-Location
