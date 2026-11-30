@@ -7,6 +7,9 @@ inputs:
   extra-key:
     description: "Extra cache key to use in the cache name. Useful when several caches are used in one workflow."
     default: ""
+  prebuild-rav1e:
+    description: "Whether rav1e is prebuilt into runner.temp/rav1e and cached"
+    default: "true"
   use-meson:
     description: "Whether meson is used"
     default: "false"
@@ -16,6 +19,8 @@ inputs:
 outputs:
   ext-cache-hit:
     value: ${{ steps.cache-ext.outputs.cache-hit }}
+  rav1e-cache-hit:
+    value: ${{ steps.cache-rav1e.outputs.cache-hit }}
 runs:
   using: "composite"
   steps:
@@ -26,16 +31,12 @@ runs:
     - name: Configure sccache environment
       env:
         RUNNER_OS: ${{ runner.os }}
-        USE_RUST: ${{ inputs.use-rust }}
       run: |
         mkdir -p "${RUNNER_TEMP}/sccache"
         echo "SCCACHE_DIR=${RUNNER_TEMP}/sccache" >> "$GITHUB_ENV"
         echo "SCCACHE_CACHE_SIZE=2G" >> "$GITHUB_ENV"
         echo "CMAKE_C_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
         echo "CMAKE_CXX_COMPILER_LAUNCHER=sccache" >> "$GITHUB_ENV"
-        if [[ "${USE_RUST}" == "true" ]]; then
-          echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"
-        fi
         if [[ "${RUNNER_OS}" == "Windows" ]]; then
           # Emit embedded debug info (/Z7) instead of shared PDBs (/Zi) so sccache can cache MSVC objects.
           echo "CMAKE_POLICY_DEFAULT_CMP0141=NEW" >> "$GITHUB_ENV"
@@ -56,25 +57,20 @@ runs:
       id: cargo-version
       run: echo "version=$(cargo --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
       shell: bash
+    - name: Cache prebuilt rav1e
+      if: ${{ inputs.use-rust == 'true' && inputs.prebuild-rav1e == 'true' }}
+      id: cache-rav1e
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/rav1e
+        key: rav1e-${{ runner.os }}-${{ runner.arch }}-${{ steps.cargo-version.outputs.version }}-${{ hashFiles('cmake/Modules/LocalRav1e.cmake') }}
     - name: Cache cargo-c
-      if: ${{ inputs.use-rust == 'true' }}
+      if: ${{ inputs.use-rust == 'true' && steps.cache-rav1e.outputs.cache-hit != 'true' }}
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       continue-on-error: true
       with:
         path: ~/.cargo/bin/cargo-c*
         key: cargo-c-${{ runner.os }}-${{ runner.arch }}-${{ steps.cargo-version.outputs.version }}
-    - name: Cache cargo registry
-      if: ${{ inputs.use-rust == 'true' }}
-      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      continue-on-error: true
-      with:
-        path: |
-          ~/.cargo/registry/index
-          ~/.cargo/registry/cache
-          ~/.cargo/git/db
-        key: cargo-registry-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('cmake/Modules/LocalRav1e.cmake', 'ext/rav1e.cmd') }}
-        restore-keys: |
-          cargo-registry-${{ runner.os }}-${{ runner.arch }}-
     - name: Find workflow path
       if: ${{ inputs.cache-ext == 'true' }}
       env:

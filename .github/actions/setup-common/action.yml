@@ -7,6 +7,12 @@ inputs:
   oldest-cmake:
     description: "Can take the values: true, false. Only useful on Linux to force using the minimum required CMake"
     default: "false"
+  prebuild-rav1e:
+    description: "Whether to prebuild rav1e into runner.temp/rav1e (set to false to test LocalRav1e.cmake's FetchContent path)"
+    default: "true"
+  rav1e-cache-hit:
+    description: "Whether the prebuilt rav1e cache hit"
+    default: "false"
 runs:
   using: "composite"
   steps:
@@ -37,7 +43,7 @@ runs:
         echo "$toolchainBin" >> $env:GITHUB_PATH
       shell: pwsh
     - name: Set up cargo-c
-      if: ${{ inputs.codec-rav1e == 'LOCAL' }}
+      if: ${{ inputs.codec-rav1e == 'LOCAL' && inputs.rav1e-cache-hit != 'true' }}
       run: |
         if (-not (Get-Command cargo-cinstall -ErrorAction SilentlyContinue)) {
           # Bypass sccache: cargo-c's binary is already cached directly, and on
@@ -47,4 +53,59 @@ runs:
           cargo install --locked cargo-c --features=vendored-openssl
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
+      shell: pwsh
+    - name: Build prebuilt rav1e
+      if: ${{ inputs.codec-rav1e == 'LOCAL' && inputs.prebuild-rav1e == 'true' && inputs.rav1e-cache-hit != 'true' }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        Remove-Item Env:RUSTC_WRAPPER -ErrorAction SilentlyContinue
+        $tagMatch = Select-String -Path "cmake/Modules/LocalRav1e.cmake" -Pattern "set\(AVIF_RAV1E_GIT_TAG\s+([0-9a-f]{40})\)"
+        if (-not $tagMatch) {
+          throw "Failed to parse AVIF_RAV1E_GIT_TAG from cmake/Modules/LocalRav1e.cmake"
+        }
+        $rav1eSha = $tagMatch.Matches[0].Groups[1].Value
+        $srcDir = Join-Path $env:RUNNER_TEMP "rav1e-src"
+        $fetched = $false
+        for ($i = 0; $i -lt 3; $i++) {
+          if (Test-Path $srcDir) { Remove-Item -Recurse -Force $srcDir }
+          git init -q $srcDir
+          if ($LASTEXITCODE -eq 0) {
+            git -C $srcDir fetch --depth 1 https://github.com/xiph/rav1e.git $rav1eSha
+            if ($LASTEXITCODE -eq 0) { $fetched = $true; break }
+          }
+        }
+        if (-not $fetched) { exit 1 }
+        git -C $srcDir checkout -q FETCH_HEAD
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+        # Override rav1e's upstream [profile.release] (which sets debug = true and
+        # incremental = true) so the cached static library stays small (~8 MB).
+        $env:CARGO_PROFILE_RELEASE_DEBUG = "0"
+        $env:CARGO_PROFILE_RELEASE_STRIP = "true"
+        $env:CARGO_PROFILE_RELEASE_OPT_LEVEL = "s"
+        $env:CARGO_PROFILE_RELEASE_INCREMENTAL = "false"
+        $destDir = (Join-Path $env:RUNNER_TEMP "rav1e") -replace '\\', '/'
+        New-Item -ItemType Directory -Force -Path $destDir | Out-Null
+        Push-Location $srcDir
+        try {
+          # Pass --libdir=lib explicitly so cargo-c does not default to a distro
+          # multiarch path (e.g. usr/lib/x86_64-linux-gnu on Ubuntu) or lib64.
+          cargo cinstall --release --library-type=staticlib --prefix=/usr --libdir=lib --includedir=include --destdir $destDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        } finally {
+          Pop-Location
+          Remove-Item -Recurse -Force $srcDir -ErrorAction SilentlyContinue
+        }
+        $header = Join-Path $destDir "usr/include/rav1e/rav1e.h"
+        $unixLib = Join-Path $destDir "usr/lib/librav1e.a"
+        $winLib = Join-Path $destDir "usr/lib/rav1e.lib"
+        if (-not (Test-Path $header) -or (-not (Test-Path $unixLib) -and -not (Test-Path $winLib))) {
+          throw "Prebuilt rav1e artifacts not found under $destDir"
+        }
+      shell: pwsh
+    - name: Export prebuilt rav1e prefix
+      if: ${{ inputs.codec-rav1e == 'LOCAL' && inputs.prebuild-rav1e == 'true' }}
+      run: |
+        $prefix = (Join-Path $env:RUNNER_TEMP "rav1e/usr") -replace '\\', '/'
+        echo "AVIF_RAV1E_PREFIX=$prefix" >> $env:GITHUB_ENV
       shell: pwsh

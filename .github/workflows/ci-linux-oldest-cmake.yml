@@ -30,6 +30,8 @@ jobs:
           libxml2: "LOCAL"
           libyuv: "LOCAL"
           oldest-cmake: true
+          # Keep LocalRav1e.cmake's FetchContent + Corrosion path tested in CI.
+          prebuild-rav1e: "false"
           zlibpng: "LOCAL"
 
       - name: Prepare libavif (cmake)
