@@ -15,7 +15,10 @@ if [ $# -ne 1 ]; then
   echo "Usage: ${0} <path_to_android_ndk>"
   exit 1
 fi
-git clone -b 1.5.5 --depth 1 https://code.videolan.org/videolan/dav1d.git
+# 1.5.5
+git init -q dav1d
+git -C dav1d fetch --depth 1 https://code.videolan.org/videolan/dav1d.git 6c7bee685677fd997a431302be4fea8ea4017606
+git -C dav1d checkout -q FETCH_HEAD
 mkdir dav1d/build
 
 # This only works on linux and mac.

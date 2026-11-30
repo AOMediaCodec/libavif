@@ -9,7 +9,10 @@
 : #     "C:\Program Files (x86)\Microsoft Visual Studio\2019\Professional\VC\Auxiliary\Build\vcvars64.bat"
 
 : # When updating the dav1d version, make the same change to dav1d_android.sh.
-git clone -b 1.5.5 --depth 1 https://code.videolan.org/videolan/dav1d.git
+: # 1.5.5
+git init -q dav1d
+git -C dav1d fetch --depth 1 https://code.videolan.org/videolan/dav1d.git 6c7bee685677fd997a431302be4fea8ea4017606
+git -C dav1d checkout -q FETCH_HEAD
 
 : # macOS might require: -Dc_args=-fno-stack-check
 : # Build with asan: -Db_sanitize=address -Db_lundef=false

@@ -33,13 +33,8 @@ else()
     unset(JPEG_FOUND CACHE)
     set(CMAKE_DISABLE_FIND_PACKAGE_JPEG TRUE)
 
-    FetchContent_Declare(
-        libyuv
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY "https://chromium.googlesource.com/libyuv/libyuv"
-        GIT_TAG "${AVIF_LIBYUV_TAG}"
-        UPDATE_COMMAND ""
-    )
+    avif_git_download_args(_libyuv_download_args "https://chromium.googlesource.com/libyuv/libyuv" "${AVIF_LIBYUV_TAG}")
+    FetchContent_Declare(libyuv EXCLUDE_FROM_ALL ${_libyuv_download_args})
 
     avif_fetchcontent_makeavailable_cmake(libyuv)
 

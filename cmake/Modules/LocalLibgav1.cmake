@@ -1,4 +1,4 @@
-set(AVIF_LIBGAV1_GIT_TAG "v0.20.0")
+set(AVIF_LIBGAV1_GIT_TAG "c05bf9be660cf170d7c26bd06bb42b3322180e58") # v0.20.0
 
 set(AVIF_LIBGAV1_BUILD_DIR "${AVIF_SOURCE_DIR}/ext/libgav1/build")
 # If ${ANDROID_ABI} is set, look for the library under that subdirectory.
@@ -28,14 +28,8 @@ else()
     set(LIBGAV1_ENABLE_TESTS OFF CACHE INTERNAL "")
     set(LIBGAV1_MAX_BITDEPTH 12 CACHE INTERNAL "")
 
-    FetchContent_Declare(
-        libgav1
-        EXCLUDE_FROM_ALL
-        GIT_REPOSITORY "https://chromium.googlesource.com/codecs/libgav1"
-        GIT_TAG "${AVIF_LIBGAV1_GIT_TAG}"
-        GIT_SHALLOW ON
-        UPDATE_COMMAND ""
-    )
+    avif_git_download_args(_libgav1_download_args "https://chromium.googlesource.com/codecs/libgav1" "${AVIF_LIBGAV1_GIT_TAG}")
+    FetchContent_Declare(libgav1 EXCLUDE_FROM_ALL ${_libgav1_download_args})
 
     avif_fetchcontent_makeavailable_cmake(libgav1)
     message(CHECK_PASS "complete")

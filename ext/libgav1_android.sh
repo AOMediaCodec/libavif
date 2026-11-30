@@ -16,7 +16,10 @@ if [ $# -ne 1 ]; then
   exit 1
 fi
 # When updating the libgav1 version, make the same change to libgav1.cmd.
-git clone -b v0.20.0 --depth 1 https://chromium.googlesource.com/codecs/libgav1
+# v0.20.0
+git init -q libgav1
+git -C libgav1 fetch --depth 1 https://chromium.googlesource.com/codecs/libgav1 c05bf9be660cf170d7c26bd06bb42b3322180e58
+git -C libgav1 checkout -q FETCH_HEAD
 
 mkdir libgav1/build
 

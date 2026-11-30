@@ -4,8 +4,14 @@
 
 : # The odd choice of comment style in this file is to try to share this script between *nix and win32.
 
-git clone -b v1.3.2 --depth 1 https://github.com/madler/zlib.git
+: # zlib v1.3.2
+git init -q zlib
+git -C zlib fetch --depth 1 https://github.com/madler/zlib.git da607da739fa6047df13e66a2af6b8bec7c2a498
+git -C zlib checkout -q FETCH_HEAD
 cd zlib
 git apply --ignore-whitespace ../zlib.patch
 cd ..
-git clone -b v1.6.58 --depth 1 https://github.com/pnggroup/libpng.git
+: # libpng v1.6.58
+git init -q libpng
+git -C libpng fetch --depth 1 https://github.com/pnggroup/libpng.git 3061454d980de7d53608f594194cfac722721d2a
+git -C libpng checkout -q FETCH_HEAD

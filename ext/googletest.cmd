@@ -7,7 +7,10 @@
 : # If you're running this on Windows, be sure you've already run this (from your VC2019 install dir):
 : #     "C:\Program Files (x86)\Microsoft Visual Studio\2019\Professional\VC\Auxiliary\Build\vcvars64.bat"
 
-git clone -b v1.17.0 --depth 1 https://github.com/google/googletest.git
+: # v1.17.0
+git init -q googletest
+git -C googletest fetch --depth 1 https://github.com/google/googletest.git 52eb8108c5bdec04579160ae17225d66034bd723
+git -C googletest checkout -q FETCH_HEAD
 
 : # The gtest_force_shared_crt option makes gtest link the Microsoft C runtime library (CRT) dynamically
 : # on Windows:

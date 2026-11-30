@@ -1,4 +1,4 @@
-set(AVIF_JPEG_TAG "3.1.4.1")
+set(AVIF_JPEG_TAG "9217719d3a58633923b096af4c1d50d304768a64") # 3.1.4.1
 
 add_library(JPEG::JPEG STATIC IMPORTED GLOBAL)
 
@@ -48,11 +48,11 @@ else()
     #   Manually-specified variables were not used by the project:
     #
     #     WITH_CRT_DLL
+    avif_git_download_args(_jpeg_download_args "https://github.com/libjpeg-turbo/libjpeg-turbo.git" "${AVIF_JPEG_TAG}")
     ExternalProject_Add(
         libjpeg
         PREFIX ${CMAKE_CURRENT_BINARY_DIR}/libjpeg
-        GIT_REPOSITORY "https://github.com/libjpeg-turbo/libjpeg-turbo.git"
-        GIT_TAG "${AVIF_JPEG_TAG}"
+        ${_jpeg_download_args}
         LIST_SEPARATOR |
         BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --config $<CONFIG> --target jpeg-static
         CMAKE_ARGS -DCMAKE_C_COMPILER=${CMAKE_C_COMPILER}

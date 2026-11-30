@@ -1,5 +1,5 @@
-set(AVIF_ZLIB_GIT_TAG v1.3.2)
-set(AVIF_LIBPNG_GIT_TAG v1.6.58)
+set(AVIF_ZLIB_GIT_TAG da607da739fa6047df13e66a2af6b8bec7c2a498) # v1.3.2
+set(AVIF_LIBPNG_GIT_TAG 3061454d980de7d53608f594194cfac722721d2a) # v1.6.58
 
 if(EXISTS "${AVIF_SOURCE_DIR}/ext/zlib")
     message(STATUS "libavif(AVIF_ZLIBPNG=LOCAL): ext/zlib found; using as FetchContent SOURCE_DIR")
@@ -9,14 +9,8 @@ else()
     message(CHECK_START "libavif(AVIF_ZLIBPNG=LOCAL): fetching and configuring zlib")
 endif()
 
-FetchContent_Declare(
-    zlib
-    EXCLUDE_FROM_ALL
-    GIT_REPOSITORY "https://github.com/madler/zlib.git"
-    GIT_TAG "${AVIF_ZLIB_GIT_TAG}"
-    GIT_SHALLOW ON
-    UPDATE_COMMAND ""
-)
+avif_git_download_args(_zlib_download_args "https://github.com/madler/zlib.git" "${AVIF_ZLIB_GIT_TAG}")
+FetchContent_Declare(zlib EXCLUDE_FROM_ALL ${_zlib_download_args})
 
 set(ZLIB_BUILD_TESTING OFF CACHE BOOL "")
 set(ZLIB_BUILD_SHARED OFF CACHE BOOL "")
@@ -49,14 +43,8 @@ set(PNG_SHARED OFF CACHE BOOL "")
 set(PNG_TESTS OFF CACHE BOOL "")
 set(PNG_TOOLS OFF CACHE BOOL "")
 
-FetchContent_Declare(
-    libpng
-    EXCLUDE_FROM_ALL
-    GIT_REPOSITORY "https://github.com/pnggroup/libpng.git"
-    GIT_TAG "${AVIF_LIBPNG_GIT_TAG}"
-    GIT_SHALLOW ON
-    UPDATE_COMMAND ""
-)
+avif_git_download_args(_libpng_download_args "https://github.com/pnggroup/libpng.git" "${AVIF_LIBPNG_GIT_TAG}")
+FetchContent_Declare(libpng EXCLUDE_FROM_ALL ${_libpng_download_args})
 
 avif_fetchcontent_makeavailable_cmake(libpng)
 

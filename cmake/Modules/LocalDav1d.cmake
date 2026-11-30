@@ -1,4 +1,5 @@
-set(AVIF_DAV1D_TAG "1.5.5")
+set(AVIF_DAV1D_UPSTREAM_TAG "1.5.5")
+set(AVIF_DAV1D_TAG "6c7bee685677fd997a431302be4fea8ea4017606") # ${AVIF_DAV1D_UPSTREAM_TAG}
 
 function(avif_build_local_dav1d)
     set(download_step_args)
@@ -8,8 +9,10 @@ function(avif_build_local_dav1d)
     else()
         message(STATUS "libavif(AVIF_CODEC_DAV1D=LOCAL): ext/dav1d not found, fetching")
         set(source_dir "${FETCHCONTENT_BASE_DIR}/dav1d-src")
-        list(APPEND download_step_args GIT_REPOSITORY https://code.videolan.org/videolan/dav1d.git GIT_TAG ${AVIF_DAV1D_TAG}
-             GIT_SHALLOW ON
+        # Shallow-fetching by raw SHA-1 does not fetch git tags, which causes dav1d's
+        # build to report a bare commit hash via `git describe` instead of "${AVIF_DAV1D_UPSTREAM_TAG}".
+        avif_git_download_args(
+            download_step_args "https://code.videolan.org/videolan/dav1d.git" "${AVIF_DAV1D_TAG}" "${AVIF_DAV1D_UPSTREAM_TAG}"
         )
     endif()
 
@@ -74,10 +77,20 @@ function(avif_build_local_dav1d)
     endif()
     file(MAKE_DIRECTORY ${install_dir}/include)
 
+    set(dav1d_env_vars "PATH=${PATH}")
+    if(NOT WIN32
+       AND NOT CROSS_FILE
+       AND CMAKE_C_COMPILER_LAUNCHER
+       AND DEFINED ENV{CC}
+       AND NOT "$ENV{CC}" MATCHES "^${CMAKE_C_COMPILER_LAUNCHER}"
+    )
+        list(APPEND dav1d_env_vars "CC=${CMAKE_C_COMPILER_LAUNCHER} $ENV{CC}")
+    endif()
+
     ExternalProject_Add(
         dav1d
         ${download_step_args}
-        DOWNLOAD_DIR "${source_dir}"
+        DOWNLOAD_DIR "${build_dir}"
         LOG_DIR "${build_dir}"
         STAMP_DIR "${build_dir}"
         TMP_DIR "${build_dir}"
@@ -87,7 +100,7 @@ function(avif_build_local_dav1d)
         LIST_SEPARATOR |
         UPDATE_COMMAND ""
         CONFIGURE_COMMAND
-            ${CMAKE_COMMAND} -E env "PATH=${PATH}" ${MESON_EXECUTABLE} setup --buildtype=release --default-library=static
+            ${CMAKE_COMMAND} -E env ${dav1d_env_vars} ${MESON_EXECUTABLE} setup --buildtype=release --default-library=static
             --prefix=<INSTALL_DIR> --libdir=lib -Denable_asm=true -Denable_tools=false -Denable_examples=false
             -Denable_tests=false ${EXTRA_ARGS} <SOURCE_DIR>
         BUILD_COMMAND ${CMAKE_COMMAND} -E env "PATH=${PATH}" ${NINJA_EXECUTABLE} -C <BINARY_DIR>

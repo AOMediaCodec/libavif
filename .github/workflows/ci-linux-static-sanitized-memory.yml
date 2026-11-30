@@ -35,8 +35,10 @@ jobs:
       - name: Build cxx and cxxabi
         if: ${{ steps.cache-hit.outputs.hit == 'false' }}
         run: |
-          # clone LLVM
-          git clone --depth=1 --branch llvmorg-19.1.7 https://github.com/llvm/llvm-project
+          # clone LLVM (llvmorg-19.1.7)
+          git init -q llvm-project
+          git -C llvm-project fetch --depth 1 https://github.com/llvm/llvm-project.git cd708029e0b2869e80abe31ddb175f7c35361f90
+          git -C llvm-project checkout -q FETCH_HEAD
           # configure cmake
           cmake -G Ninja -S llvm-project/runtimes -B llvm-project/msan_out \
                   -DCMAKE_BUILD_TYPE=Release \

@@ -1,4 +1,4 @@
-set(AVIF_AVM_GIT_TAG v1.0.0)
+set(AVIF_AVM_GIT_TAG 966a7d7cd6fcf60360caf5dc413b2aeeb65e144d) # v1.0.0
 
 message(CHECK_START "libavif(AVIF_CODEC_AVM=LOCAL): fetching and configuring avm")
 
@@ -25,15 +25,8 @@ function(avif_set_avm_compile_options target config)
     endforeach()
 endfunction()
 
-FetchContent_Declare(
-    libavm
-    EXCLUDE_FROM_ALL
-    GIT_REPOSITORY "https://github.com/AOMediaCodec/avm.git"
-    GIT_TAG ${AVIF_AVM_GIT_TAG}
-    GIT_PROGRESS ON
-    GIT_SHALLOW ON
-    UPDATE_COMMAND ""
-)
+avif_git_download_args(_avm_download_args "https://github.com/AOMediaCodec/avm.git" "${AVIF_AVM_GIT_TAG}")
+FetchContent_Declare(libavm EXCLUDE_FROM_ALL ${_avm_download_args})
 # There can be a duplicate cpuinfo in SVT so find_package has to be used.
 set(RUY_FIND_CPUINFO ON CACHE INTERNAL "")
 # TODO(vrabaud) Remove once libavm properly depends on flatbuffers.
