@@ -52,4 +52,4 @@ jobs:
           force-avd-creation: false
           ndk: 25.2.9519653
           arch: x86_64
-          script: ./gradlew cAT
+          script: ./gradlew cAT -Pandroid.injected.build.abi=x86_64
