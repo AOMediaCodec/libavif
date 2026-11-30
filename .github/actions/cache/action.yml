@@ -47,11 +47,9 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/sccache
-        key: sccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ inputs.extra-key }}-${{ hashFiles('cmake/Modules/Local*', 'src/**', 'apps/**', 'tests/**') }}
+        key: sccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ inputs.extra-key }}-${{ hashFiles('cmake/Modules/Local*', 'CMakeLists.txt', 'tests/CMakeLists.txt', 'include/avif/*.h') }}
         restore-keys: |
           sccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ inputs.extra-key }}-
-          sccache-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
-          sccache-${{ runner.os }}-${{ runner.arch }}-
     - name: Get cargo version
       if: ${{ inputs.use-rust == 'true' }}
       id: cargo-version
