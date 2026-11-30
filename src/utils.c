@@ -242,7 +242,9 @@ static avifBool avifDoubleToUnsignedFractionImpl(double v, uint32_t maxNumerator
     }
 
     // Maximum denominator: makes sure that the numerator is <= maxNumerator and the denominator is <= UINT32_MAX.
-    const uint32_t maxD = (v <= 1) ? UINT32_MAX : (uint32_t)floor(maxNumerator / v);
+    // UINT32_MAX can only be used when maxNumerator / v is at least that large, which is not the case for
+    // v close to 1 when maxNumerator is INT32_MAX.
+    const uint32_t maxD = (v <= (double)maxNumerator / UINT32_MAX) ? UINT32_MAX : (uint32_t)floor(maxNumerator / v);
 
     // Find the best approximation of v as a fraction using continued fractions, see
     // https://en.wikipedia.org/wiki/Continued_fraction
