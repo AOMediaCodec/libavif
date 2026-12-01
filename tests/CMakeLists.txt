@@ -148,15 +148,15 @@ if(AVIF_GTEST)
     add_avif_gtest(avifutilstest)
     add_avif_gtest(avify4mtest)
 
-    # Schedule tests in descending COST order (2=large, 1=medium, 0=small) so heavy
-    # suites start immediately instead of stalling the tail of parallel ctest runs.
+    # Schedule tests in descending COST order (3=largest, 2=large, 1=medium, 0=small) so
+    # heavy suites start immediately instead of stalling the tail of parallel ctest runs.
+    set_tests_properties(avifgridapitest PROPERTIES COST 3)
     set_tests_properties(
-        avif16bittest avifchangesettingtest avifencodetest avifgainmaptest avifgridapitest avifrgbtoyuvthreadingtest aviftunetest
-        PROPERTIES COST 2
+        avifchangesettingtest avifencodetest avifgainmaptest avifrgbtoyuvthreadingtest aviftunetest PROPERTIES COST 2
     )
     set_tests_properties(
-        avifallocationtest avifincrtest aviflosslesstest avifmetadatatest avifprogressivetest avifrangetest avifrgbtoyuvtest
-        PROPERTIES COST 1
+        avif16bittest avifallocationtest avifincrtest aviflosslesstest avifmetadatatest avifprogressivetest avifrangetest
+        avifrgbtoyuvtest PROPERTIES COST 1
     )
 
     if(NOT AVIF_CODEC_AOM OR NOT AVIF_CODEC_AOM_ENCODE)
@@ -288,9 +288,9 @@ if(AVIF_BUILD_APPS)
     add_cmd_test(test_cmd_transform ${CMAKE_CURRENT_SOURCE_DIR}/data)
     add_cmd_test(test_cmd_avifgainmaputil ${CMAKE_CURRENT_SOURCE_DIR}/data)
 
+    set_tests_properties(test_cmd_depth_extension PROPERTIES COST 2)
     set_tests_properties(
-        test_cmd_animation test_cmd_avifgainmaputil test_cmd_depth_extension test_cmd_grid test_cmd_metadata test_cmd_targetsize
-        PROPERTIES COST 1
+        test_cmd_animation test_cmd_avifgainmaputil test_cmd_grid test_cmd_metadata test_cmd_targetsize PROPERTIES COST 1
     )
 
     if(NOT AVIF_ENABLE_JPEG_GAIN_MAP_CONVERSION)

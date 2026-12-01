@@ -91,6 +91,7 @@ jobs:
           sed -i -e 's/meson setup \(.*\)/meson setup \1 -Db_sanitize=memory -Db_lundef=false -Denable_asm=false/g' dav1d.cmd
           ./dav1d.cmd
         env:
+          CC: sccache clang
           CFLAGS: ${{ env.CI_CFLAGS }}
           CXXFLAGS: ${{ env.CI_CXXFLAGS }}
           LIBRARY_PATH: ${{ env.CI_LD_LIBRARY_PATH }}
