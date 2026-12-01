@@ -71,6 +71,9 @@ The changes are relative to the previous release, unless the baseline is specifi
   although libaom and libavm invalidate it when the next sample is decoded.
 * Default gain map matrix coefficients to BT.601 (6) instead of unspecified (2)
   in avifgainmaputil combine and in avifenc when converting a JPEG+gain map.
+* Avoid unsigned integer underflow when parsing a SampleTable without a
+  SampleToChunkBox, and reject SyncSampleBox entries with a sample_number of 0
+  (the field is 1-based).
 
 ## [1.4.2] - 2026-05-26
 
