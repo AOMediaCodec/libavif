@@ -160,12 +160,14 @@ TEST_P(ConvertImageColorspaceTest, ConvertImage) {
   avifRGBColorSpaceInfo dst_info;
   ASSERT_TRUE(avifGetRGBColorSpaceInfo(&src_image_converted_rgb, &dst_info));
 
-  const avifTransferFunction gammaToLinear =
-      avifTransferCharacteristicsGetGammaToLinearFunction(
-          src_image->transferCharacteristics);
-  const avifTransferFunction linearToGamma =
-      avifTransferCharacteristicsGetLinearToGammaFunction(
-          reference_image->transferCharacteristics);
+  avifTransferFunction gammaToLinear;
+  avifTransferFunctionInitGammaToLinear(&gammaToLinear,
+                                        src_image->transferCharacteristics,
+                                        src_image->colorPrimaries);
+  avifTransferFunction linearToGamma;
+  avifTransferFunctionInitLinearToGamma(
+      &linearToGamma, reference_image->transferCharacteristics,
+      reference_image->colorPrimaries);
 
   double coeffs[3][3];
   ASSERT_TRUE(avifColorPrimariesComputeRGBToRGBMatrix(
@@ -175,9 +177,9 @@ TEST_P(ConvertImageColorspaceTest, ConvertImage) {
     for (uint32_t i = 0; i < src_image_rgb.width; ++i) {
       float rgba[4];
       avifGetRGBAPixel(&src_image_rgb, i, j, &src_info, rgba);
-      for (int c = 0; c < 3; ++c) rgba[c] = gammaToLinear(rgba[c]);
+      avifTransferFunctionApply(&gammaToLinear, rgba);
       avifLinearRGBConvertColorSpace(rgba, coeffs);
-      for (int c = 0; c < 3; ++c) rgba[c] = linearToGamma(rgba[c]);
+      avifTransferFunctionApply(&linearToGamma, rgba);
       avifSetRGBAPixel(&src_image_converted_rgb, i, j, &dst_info, rgba);
     }
   }

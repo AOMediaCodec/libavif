@@ -143,8 +143,10 @@ avifResult avifRGBImageApplyGainMap(const avifRGBImage * baseImage,
         goto cleanup;
     }
 
-    const avifTransferFunction gammaToLinear = avifTransferCharacteristicsGetGammaToLinearFunction(baseTransferCharacteristics);
-    const avifTransferFunction linearToGamma = avifTransferCharacteristicsGetLinearToGammaFunction(outputTransferCharacteristics);
+    avifTransferFunction gammaToLinear;
+    avifTransferFunctionInitGammaToLinear(&gammaToLinear, baseTransferCharacteristics, baseColorPrimaries);
+    avifTransferFunction linearToGamma;
+    avifTransferFunctionInitLinearToGamma(&linearToGamma, outputTransferCharacteristics, outputColorPrimaries);
 
     // Early exit if the gain map does not need to be applied.
     if (weight == 0.0f) {
@@ -161,14 +163,13 @@ avifResult avifRGBImageApplyGainMap(const avifRGBImage * baseImage,
                 float basePixelRGBA[4];
                 avifGetRGBAPixel(baseImage, i, j, &baseRGBInfo, basePixelRGBA);
                 if (outputTransferCharacteristics != baseTransferCharacteristics || primariesDiffer) {
-                    for (int c = 0; c < 3; ++c) {
-                        basePixelRGBA[c] = gammaToLinear(basePixelRGBA[c]);
-                    }
+                    avifTransferFunctionApply(&gammaToLinear, basePixelRGBA);
                     if (primariesDiffer) {
                         avifLinearRGBConvertColorSpace(basePixelRGBA, conversionCoeffs);
                     }
+                    avifTransferFunctionApply(&linearToGamma, basePixelRGBA);
                     for (int c = 0; c < 3; ++c) {
-                        basePixelRGBA[c] = avifNanSafeClamp(linearToGamma(basePixelRGBA[c]));
+                        basePixelRGBA[c] = avifNanSafeClamp(basePixelRGBA[c]);
                     }
                 }
                 avifSetRGBAPixel(toneMappedImage, i, j, &toneMappedPixelRGBInfo, basePixelRGBA);
@@ -256,9 +257,7 @@ avifResult avifRGBImageApplyGainMap(const avifRGBImage * baseImage,
             float toneMappedPixelRGBA[4];
             float pixelRgbMaxLinear = 0.0f; //  = max(r, g, b) for this pixel
 
-            for (int c = 0; c < 3; ++c) {
-                basePixelRGBA[c] = gammaToLinear(basePixelRGBA[c]);
-            }
+            avifTransferFunctionApply(&gammaToLinear, basePixelRGBA);
 
             if (needsInputColorConversion) {
                 // Convert basePixelRGBA to gainMapMathPrimaries.
@@ -294,7 +293,10 @@ avifResult avifRGBImageApplyGainMap(const avifRGBImage * baseImage,
                     res = AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
                     goto cleanup;
                 }
-                toneMappedPixelRGBA[c] = avifNanSafeClamp(linearToGamma(toneMappedPixelRGBA[c]));
+            }
+            avifTransferFunctionApply(&linearToGamma, toneMappedPixelRGBA);
+            for (int c = 0; c < 3; ++c) {
+                toneMappedPixelRGBA[c] = avifNanSafeClamp(toneMappedPixelRGBA[c]);
             }
 
             toneMappedPixelRGBA[3] = basePixelRGBA[3]; // Alpha is unaffected by tone mapping.
@@ -604,8 +606,10 @@ avifResult avifRGBImageComputeGainMap(const avifRGBImage * baseRgbImage,
     avifGainMapSetEncodingDefaults(gainMap);
     gainMap->useBaseColorSpace = (gainMapMathPrimaries == baseColorPrimaries);
 
-    float (*baseGammaToLinear)(float) = avifTransferCharacteristicsGetGammaToLinearFunction(baseTransferCharacteristics);
-    float (*altGammaToLinear)(float) = avifTransferCharacteristicsGetGammaToLinearFunction(altTransferCharacteristics);
+    avifTransferFunction baseGammaToLinear;
+    avifTransferFunctionInitGammaToLinear(&baseGammaToLinear, baseTransferCharacteristics, baseColorPrimaries);
+    avifTransferFunction altGammaToLinear;
+    avifTransferFunctionInitGammaToLinear(&altGammaToLinear, altTransferCharacteristics, altColorPrimaries);
     float yCoeffs[3];
     avifColorPrimariesComputeYCoeffs(gainMapMathPrimaries, yCoeffs);
 
@@ -649,13 +653,7 @@ avifResult avifRGBImageComputeGainMap(const avifRGBImage * baseRgbImage,
                                  rgba);
 
                 // Convert to linear.
-                for (int c = 0; c < 3; ++c) {
-                    if (gainMap->useBaseColorSpace) {
-                        rgba[c] = altGammaToLinear(rgba[c]);
-                    } else {
-                        rgba[c] = baseGammaToLinear(rgba[c]);
-                    }
-                }
+                avifTransferFunctionApply(gainMap->useBaseColorSpace ? &altGammaToLinear : &baseGammaToLinear, rgba);
                 avifLinearRGBConvertColorSpace(rgba, rgbConversionCoeffs);
                 for (int c = 0; c < 3; ++c) {
                     channelMin[c] = AVIF_MIN(channelMin[c], rgba[c]);
@@ -689,10 +687,8 @@ avifResult avifRGBImageComputeGainMap(const avifRGBImage * baseRgbImage,
             avifGetRGBAPixel(altRgbImage, i, j, &altRGBInfo, altRGBA);
 
             // Convert to linear.
-            for (int c = 0; c < 3; ++c) {
-                baseRGBA[c] = baseGammaToLinear(baseRGBA[c]);
-                altRGBA[c] = altGammaToLinear(altRGBA[c]);
-            }
+            avifTransferFunctionApply(&baseGammaToLinear, baseRGBA);
+            avifTransferFunctionApply(&altGammaToLinear, altRGBA);
 
             if (colorSpacesDiffer) {
                 if (gainMap->useBaseColorSpace) {
