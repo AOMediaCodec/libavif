@@ -463,6 +463,42 @@ TEST(ImageSizeLimitTest, AllFormats) {
   }
 }
 
+TEST(ReadImageTest, ReuseImageFreesStalePlanes) {
+  ImagePtr image(avifImageCreate(2, 2, 8, AVIF_PIXEL_FORMAT_YUV420));
+  ASSERT_NE(image, nullptr);
+  ASSERT_EQ(avifImageAllocatePlanes(image.get(), AVIF_PLANES_ALL),
+            AVIF_RESULT_OK);
+
+  // Reading a larger JPEG via the RGB conversion path (requestedDepth=10) must
+  // free the smaller pre-existing planes instead of writing past them.
+  const std::string jpeg_path =
+      std::string(data_path) + "paris_exif_xmp_icc.jpg";
+  ASSERT_TRUE(
+      avifJPEGRead(jpeg_path.c_str(), image.get(), AVIF_PIXEL_FORMAT_YUV444,
+                   /*requestedDepth=*/10, AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC,
+                   /*ignoreColorProfile=*/AVIF_TRUE, /*ignoreExif=*/AVIF_TRUE,
+                   /*ignoreXMP=*/AVIF_TRUE, /*ignoreGainMap=*/AVIF_TRUE,
+                   AVIF_DEFAULT_IMAGE_SIZE_LIMIT));
+  EXPECT_EQ(image->width, 403u);
+  EXPECT_EQ(image->height, 302u);
+
+  // Shrink back to small planes and verify avifPNGRead() also frees them.
+  ImagePtr small_image(avifImageCreate(2, 2, 8, AVIF_PIXEL_FORMAT_YUV420));
+  ASSERT_NE(small_image, nullptr);
+  ASSERT_EQ(avifImageAllocatePlanes(small_image.get(), AVIF_PLANES_ALL),
+            AVIF_RESULT_OK);
+  const std::string png_path =
+      std::string(data_path) + "paris_icc_exif_xmp.png";
+  ASSERT_TRUE(
+      avifPNGRead(png_path.c_str(), small_image.get(), AVIF_PIXEL_FORMAT_YUV444,
+                  /*requestedDepth=*/8, AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC,
+                  /*ignoreColorProfile=*/AVIF_TRUE, /*ignoreExif=*/AVIF_TRUE,
+                  /*ignoreXMP=*/AVIF_TRUE, /*ignoreAlpha=*/AVIF_FALSE,
+                  AVIF_DEFAULT_IMAGE_SIZE_LIMIT, /*outPNGDepth=*/nullptr));
+  EXPECT_EQ(small_image->width, 403u);
+  EXPECT_EQ(small_image->height, 302u);
+}
+
 //------------------------------------------------------------------------------
 
 }  // namespace

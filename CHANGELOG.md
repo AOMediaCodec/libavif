@@ -34,6 +34,10 @@ The changes are relative to the previous release, unless the baseline is specifi
 * Fix printed image size in avifgainmaputil when using --grid.
 * Fix printed gain map size in avifenc when converting a jpeg with a gain map
   and using --grid.
+* Fix stale plane reuse and heap-buffer-overflow when reading multi-image MPF
+  JPEGs or reusing an avifImage across avifJPEGRead()/avifPNGRead() calls, and
+  free owned YUV planes in avifImageFreePlanes() even when yuvFormat is
+  AVIF_PIXEL_FORMAT_NONE.
 * Allow setting avifDecoder::imageSizeLimit to any value.
 * avifdec: The message "[--ignore-icc] Discarding ICC profile.\n" won't be
   printed if the --ignore-icc or --icc option is specified and the image has an
