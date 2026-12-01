@@ -175,14 +175,16 @@ function(avif_target_link_library target)
 endfunction()
 
 #[[
-check_avif_option(<option> TARGET <target> PKG_NAME <PackageName>)
+check_avif_option(<option> TARGET <target> PKG_NAME <PackageName> [REQUIRED])
 
 If <option> is equal to "SYSTEM", uses <target> if it already exists, otherwise calls find_package(<PackageName>). If <option>
 is "LOCAL", includes Local<PackageName>.cmake. Sets <option>_ENABLED to ON if the option is enabled and the target is usable.
+If REQUIRED is specified, omits suggesting -D<option>=OFF when SYSTEM lookup fails.
 ]]
 macro(check_avif_option _VAR)
+    set(_options REQUIRED)
     set(_oneValueArgs TARGET PKG_NAME)
-    cmake_parse_arguments(_AVIF_OPTION "" "${_oneValueArgs}" "" ${ARGN})
+    cmake_parse_arguments(_AVIF_OPTION "${_options}" "${_oneValueArgs}" "" ${ARGN})
     string(SUBSTRING ${_AVIF_OPTION_PKG_NAME} 0 1 FIRST_LETTER)
     string(TOUPPER ${FIRST_LETTER} FIRST_LETTER)
     string(REGEX REPLACE "^.(.*)" "Local${FIRST_LETTER}\\1" _LOCAL_INCLUDE "${_AVIF_OPTION_PKG_NAME}")
@@ -200,10 +202,13 @@ macro(check_avif_option _VAR)
                 # QUIET instead of REQUIRED in order to use a custom error message below.
                 find_package(${_AVIF_OPTION_PKG_NAME} QUIET)
                 if(NOT ${_AVIF_OPTION_PKG_NAME}_FOUND)
-                    message(
-                        FATAL_ERROR
-                            "Cannot find ${_AVIF_OPTION_PKG_NAME}. Make sure it's installed on the system, or pass -D${_VAR}=LOCAL (to fetch and build it locally) or -D${_VAR}=OFF (to disable it)"
+                    set(_AVIF_OPTION_ERROR_MSG
+                        "Cannot find ${_AVIF_OPTION_PKG_NAME}. Make sure it's installed on the system, or pass -D${_VAR}=LOCAL (to fetch and build it locally)"
                     )
+                    if(NOT _AVIF_OPTION_REQUIRED)
+                        string(APPEND _AVIF_OPTION_ERROR_MSG " or -D${_VAR}=OFF (to disable it)")
+                    endif()
+                    message(FATAL_ERROR "${_AVIF_OPTION_ERROR_MSG}")
                 endif()
             endif()
         endif()
@@ -718,10 +723,10 @@ if(AVIF_BUILD_APPS)
     endif()
     target_link_libraries(avifdec avif_apps avif avif_enable_warnings)
 
-    if(AVIF_ARGPARSE STREQUAL "OFF")
-        message(FATAL_ERROR "libavif: AVIF_ARGPARSE cannot be OFF when AVIF_BUILD_APPS is ON")
+    check_avif_option(AVIF_ARGPARSE TARGET argparse::argparse PKG_NAME argparse REQUIRED)
+    if(NOT AVIF_ARGPARSE_ENABLED)
+        message(FATAL_ERROR "libavif: AVIF_ARGPARSE must be LOCAL or SYSTEM when AVIF_BUILD_APPS is ON (got '${AVIF_ARGPARSE}')")
     endif()
-    check_avif_option(AVIF_ARGPARSE TARGET argparse::argparse PKG_NAME argparse)
 
     set(AVIFGAINMAPUTIL_SRCS
         apps/avifgainmaputil/avifgainmaputil.cc

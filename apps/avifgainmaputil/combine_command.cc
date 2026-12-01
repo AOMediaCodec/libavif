@@ -37,13 +37,13 @@ CombineCommand::CombineCommand()
       .nargs(1);
   argparse_.add_argument("--depth-gain-map")
       .choices(8, 10, 12)
-      .help("Output depth for the gain map")
+      .help("Output depth for the gain map (8, 10, or 12)")
       .scan<'d', int>()
       .default_value(8)
       .nargs(1);
   argparse_.add_argument("--yuv-gain-map")
       .choices("444", "422", "420", "400")
-      .help("Output format for the gain map")
+      .help("Output format for the gain map (444, 422, 420, or 400)")
       .default_value(std::string("444"))
       .nargs(1);
   argparse_.add_argument("--matrix-gain-map")

@@ -152,11 +152,13 @@ GridOptions BasicImageEncodeArgs::grid() const {
 void ImageReadArgs::Init(argparse::ArgumentParser& argparse) {
   argparse_ = &argparse;
   argparse.add_argument("-y", "--yuv")
-      .help("Output YUV format for avif (default = automatic)")
+      .help(
+          "Output YUV format for avif (444, 422, 420, or 400; default = "
+          "automatic)")
       .choices("444", "422", "420", "400");
   argparse.add_argument("-d", "--depth")
       .choices(0, 8, 10, 12)
-      .help("Output depth (0 = automatic)")
+      .help("Output depth (0, 8, 10, or 12; 0 = automatic)")
       .scan<'d', int>()
       .default_value(0)
       .nargs(1);
@@ -164,26 +166,22 @@ void ImageReadArgs::Init(argparse::ArgumentParser& argparse) {
       .help(
           "If the input file contains an embedded color profile, ignore it "
           "(no-op if absent)")
-      .default_value(false)
-      .implicit_value(true);
+      .flag();
   argparse.add_argument("--ignore-alpha")
       .help(
           "If the input file contains an alpha channel, ignore it "
           "(no-op if absent)")
-      .default_value(false)
-      .implicit_value(true);
+      .flag();
   argparse.add_argument("--ignore-exif")
       .help(
           "If the input file contains embedded Exif metadata, ignore it "
           "(no-op if absent)")
-      .default_value(false)
-      .implicit_value(true);
+      .flag();
   argparse.add_argument("--ignore-xmp")
       .help(
           "If the input file contains embedded XMP metadata, ignore it "
           "(no-op if absent)")
-      .default_value(false)
-      .implicit_value(true);
+      .flag();
 }
 
 int ImageReadArgs::depth() const { return argparse_->get<int>("--depth"); }

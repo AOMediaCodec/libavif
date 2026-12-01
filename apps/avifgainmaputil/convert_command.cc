@@ -21,8 +21,7 @@ ConvertCommand::ConvertCommand()
   argparse_.add_argument("output_image.avif");
   argparse_.add_argument("--swap-base")
       .help("Make the HDR image the base image")
-      .default_value(false)
-      .implicit_value(true);
+      .flag();
   argparse_.add_argument("--qgain-map")
       .help("Quality for the gain map (0-100, where 100 is lossless)")
       .scan<'d', int>()
