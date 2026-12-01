@@ -558,6 +558,7 @@ static avifBool avifPNGReadImpl(FILE * f,
         rgbRow += rgb.rowBytes;
     }
     png_read_image(png, rowPointers);
+    avifImageFreePlanes(avif, AVIF_PLANES_ALL); // Free planes in case they were already allocated.
     if (avifImageRGBToYUV(avif, &rgb) != AVIF_RESULT_OK) {
         fprintf(stderr, "Conversion to YUV failed: %s\n", inputFilename);
         goto cleanup;

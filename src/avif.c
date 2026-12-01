@@ -491,7 +491,7 @@ avifResult avifImageAllocatePlanes(avifImage * image, avifPlanesFlags planes)
 
 void avifImageFreePlanes(avifImage * image, avifPlanesFlags planes)
 {
-    if ((planes & AVIF_PLANES_YUV) && (image->yuvFormat != AVIF_PIXEL_FORMAT_NONE)) {
+    if (planes & AVIF_PLANES_YUV) {
         if (image->imageOwnsYUVPlanes) {
             avifFree(image->yuvPlanes[AVIF_CHAN_Y]);
             avifFree(image->yuvPlanes[AVIF_CHAN_U]);

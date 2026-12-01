@@ -6,9 +6,12 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <new>
+#include <string>
+#include <vector>
 
 #include "avif/avif.h"
 #include "avifjpeg.h"
@@ -508,6 +511,185 @@ TEST(JpegTest, TooLargeXMP) {
                                        &is_avif_gain_map));
 }
 #endif  // SIZE_MAX > UINT_MAX
+
+void AppendBE16(std::vector<uint8_t>& out, uint16_t v) {
+  out.push_back(static_cast<uint8_t>((v >> 8) & 0xff));
+  out.push_back(static_cast<uint8_t>(v & 0xff));
+}
+
+void AppendBE32(std::vector<uint8_t>& out, uint32_t v) {
+  out.push_back(static_cast<uint8_t>((v >> 24) & 0xff));
+  out.push_back(static_cast<uint8_t>((v >> 16) & 0xff));
+  out.push_back(static_cast<uint8_t>((v >> 8) & 0xff));
+  out.push_back(static_cast<uint8_t>(v & 0xff));
+}
+
+// Injects a JPEG APP segment right after the 2-byte SOI marker.
+std::vector<uint8_t> InsertAppSegment(const std::vector<uint8_t>& jpeg,
+                                      uint8_t marker,
+                                      const std::vector<uint8_t>& payload) {
+  std::vector<uint8_t> out;
+  out.reserve(jpeg.size() + 4 + payload.size());
+  out.insert(out.end(), jpeg.begin(), jpeg.begin() + 2);
+  out.push_back(0xFF);
+  out.push_back(marker);
+  AppendBE16(out, static_cast<uint16_t>(payload.size() + 2));
+  out.insert(out.end(), payload.begin(), payload.end());
+  out.insert(out.end(), jpeg.begin() + 2, jpeg.end());
+  return out;
+}
+
+// Strips JFIF APP0 segments so a subsequent Adobe APP14 RGB marker determines
+// the JPEG color space in libjpeg (JCS_RGB instead of JCS_YCbCr).
+std::vector<uint8_t> StripApp0Segments(const std::vector<uint8_t>& jpeg) {
+  std::vector<uint8_t> out;
+  if (jpeg.size() < 2) return jpeg;
+  out.push_back(jpeg[0]);
+  out.push_back(jpeg[1]);
+  size_t pos = 2;
+  while (pos + 4 <= jpeg.size() && jpeg[pos] == 0xFF) {
+    const uint8_t marker = jpeg[pos + 1];
+    if (marker == 0xDA) {  // SOS: copy remaining entropy-coded data verbatim.
+      out.insert(out.end(), jpeg.begin() + pos, jpeg.end());
+      return out;
+    }
+    const uint16_t len =
+        static_cast<uint16_t>((jpeg[pos + 2] << 8) | jpeg[pos + 3]);
+    if (len < 2 || pos + 2 + len > jpeg.size()) break;
+    if (marker != 0xE0) {
+      out.insert(out.end(), jpeg.begin() + pos, jpeg.begin() + pos + 2 + len);
+    }
+    pos += 2 + len;
+  }
+  out.insert(out.end(), jpeg.begin() + pos, jpeg.end());
+  return out;
+}
+
+std::vector<uint8_t> WriteTempJpegBytes(int width, int height,
+                                        avifPixelFormat format,
+                                        const std::string& xmp) {
+  ImagePtr image =
+      testutil::CreateImage(width, height, 8, format, AVIF_PLANES_YUV);
+  if (!image) return {};
+  testutil::FillImageGradient(image.get());
+  if (!xmp.empty() &&
+      avifImageSetMetadataXMP(image.get(),
+                              reinterpret_cast<const uint8_t*>(xmp.data()),
+                              xmp.size()) != AVIF_RESULT_OK) {
+    return {};
+  }
+  const std::string path = testing::TempDir() + "avif_mpf_part_" +
+                           std::to_string(width) + "x" +
+                           std::to_string(height) + ".jpg";
+  if (!avifJPEGWrite(path.c_str(), image.get(), 90,
+                     AVIF_CHROMA_UPSAMPLING_AUTOMATIC)) {
+    return {};
+  }
+  const testutil::AvifRwData raw = testutil::ReadFile(path);
+  return std::vector<uint8_t>(raw.data, raw.data + raw.size);
+}
+
+std::vector<uint8_t> BuildMpfApp2Payload(uint32_t primary_size,
+                                         uint32_t sec1_size,
+                                         uint32_t sec1_rel_off,
+                                         uint32_t sec2_size,
+                                         uint32_t sec2_rel_off) {
+  std::vector<uint8_t> mpf = {'M', 'P', 'F', '\0', 'M', 'M', 0x00, 0x2A};
+  AppendBE32(mpf, 8);
+  AppendBE16(mpf, 2);
+  // Tag 45057 (NumberOfImages) = 3.
+  AppendBE16(mpf, 45057);
+  AppendBE16(mpf, 4);
+  AppendBE32(mpf, 1);
+  AppendBE32(mpf, 3);
+  // Tag 45058 (MPEntry): 3 entries x 16 bytes = 48 bytes at offset 38.
+  AppendBE16(mpf, 45058);
+  AppendBE16(mpf, 7);
+  AppendBE32(mpf, 48);
+  AppendBE32(mpf, 38);
+  AppendBE32(mpf, 0);
+  // Entry 0 (primary), Entry 1, Entry 2.
+  AppendBE32(mpf, 0x00030000);
+  AppendBE32(mpf, primary_size);
+  AppendBE32(mpf, 0);
+  AppendBE32(mpf, 0);
+  AppendBE32(mpf, 0x00000000);
+  AppendBE32(mpf, sec1_size);
+  AppendBE32(mpf, sec1_rel_off);
+  AppendBE32(mpf, 0);
+  AppendBE32(mpf, 0x00000000);
+  AppendBE32(mpf, sec2_size);
+  AppendBE32(mpf, sec2_rel_off);
+  AppendBE32(mpf, 0);
+  return mpf;
+}
+
+TEST(JpegTest, ReadMpfGainMapAfterSmallerNonGainMapEntry) {
+  const std::string gm_xmp = R"(
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/" hdrgm:Version="1.0"/>
+  </rdf:RDF>
+</x:xmpmeta>)";
+
+  // Secondary 1: 16x2 YCbCr JPEG without gain map XMP (direct copy path).
+  const std::vector<uint8_t> sec1 =
+      WriteTempJpegBytes(16, 2, AVIF_PIXEL_FORMAT_YUV420, "");
+  ASSERT_FALSE(sec1.empty());
+
+  // Secondary 2: 16x16 JPEG tagged with Adobe APP14 color transform 0 (JCS_RGB)
+  // and gain map XMP so it takes the RGB->YUV conversion fallback path.
+  std::vector<uint8_t> sec2 =
+      WriteTempJpegBytes(16, 16, AVIF_PIXEL_FORMAT_YUV444, gm_xmp);
+  ASSERT_FALSE(sec2.empty());
+  sec2 = StripApp0Segments(sec2);
+  const std::vector<uint8_t> adobe_rgb = {'A',  'd',  'o',  'b',  'e',  0x00,
+                                          0x64, 0x00, 0x00, 0x00, 0x00, 0x00};
+  sec2 = InsertAppSegment(sec2, 0xEE, adobe_rgb);
+
+  // Primary image with MPF APP2 pointing to sec1 and sec2.
+  const std::vector<uint8_t> primary_base =
+      WriteTempJpegBytes(16, 16, AVIF_PIXEL_FORMAT_YUV420, gm_xmp);
+  ASSERT_FALSE(primary_base.empty());
+  const std::vector<uint8_t> placeholder_mpf =
+      BuildMpfApp2Payload(0, 0, 0, 0, 0);
+  std::vector<uint8_t> primary =
+      InsertAppSegment(primary_base, 0xE2, placeholder_mpf);
+
+  // The MPF TIFF header starts right after SOI(2) + APP2(2) + len(2) +
+  // "MPF\0"(4).
+  constexpr uint32_t kMpfTagPos = 6;
+  constexpr uint32_t kMpfSegmentOffset = kMpfTagPos + 4;
+  const uint32_t sec1_abs = static_cast<uint32_t>(primary.size());
+  const uint32_t sec2_abs = sec1_abs + static_cast<uint32_t>(sec1.size());
+  const std::vector<uint8_t> real_mpf = BuildMpfApp2Payload(
+      static_cast<uint32_t>(primary.size()), static_cast<uint32_t>(sec1.size()),
+      sec1_abs - kMpfSegmentOffset, static_cast<uint32_t>(sec2.size()),
+      sec2_abs - kMpfSegmentOffset);
+  memcpy(primary.data() + kMpfTagPos, real_mpf.data(), real_mpf.size());
+
+  std::vector<uint8_t> combined = primary;
+  combined.insert(combined.end(), sec1.begin(), sec1.end());
+  combined.insert(combined.end(), sec2.begin(), sec2.end());
+
+  const std::string mpf_path = testing::TempDir() + "avif_mpf_stale_planes.jpg";
+  {
+    std::ofstream f(mpf_path, std::ios::binary);
+    f.write(reinterpret_cast<const char*>(combined.data()), combined.size());
+  }
+
+  ImagePtr image(avifImageCreateEmpty());
+  ASSERT_NE(image, nullptr);
+  ASSERT_TRUE(avifJPEGRead(
+      mpf_path.c_str(), image.get(), AVIF_PIXEL_FORMAT_YUV444, 8,
+      AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC, /*ignoreColorProfile=*/AVIF_FALSE,
+      /*ignoreExif=*/AVIF_FALSE, /*ignoreXMP=*/AVIF_FALSE,
+      /*ignoreGainMap=*/AVIF_FALSE, AVIF_DEFAULT_IMAGE_SIZE_LIMIT));
+  ASSERT_NE(image->gainMap, nullptr);
+  ASSERT_NE(image->gainMap->image, nullptr);
+  EXPECT_EQ(image->gainMap->image->width, 16u);
+  EXPECT_EQ(image->gainMap->image->height, 16u);
+}
 
 //------------------------------------------------------------------------------
 
