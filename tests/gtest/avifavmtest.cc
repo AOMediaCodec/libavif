@@ -145,5 +145,33 @@ TEST(AvmTest, Av1StillWorksWhenAvmIsEnabled) {
             AVIF_RESULT_DECODE_COLOR_FAILED);
 }
 
+// Caller codec-specific options must not be overwritten by post-init defaults.
+TEST(AvmTest, CodecSpecificOptionOverride) {
+  ImagePtr image = testutil::CreateImage(
+      /*width=*/16, /*height=*/16, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420,
+      AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->codecChoice = AVIF_CODEC_CHOICE_AVM;
+  encoder->speed = 9;
+  ASSERT_EQ(avifEncoderSetCodecSpecificOption(encoder.get(),
+                                              "enable-ext-partitions", "1"),
+            AVIF_RESULT_OK);
+  testutil::AvifRwData encoded;
+  ASSERT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
+            AVIF_RESULT_OK);
+
+  ImagePtr decoded(avifImageCreateEmpty());
+  ASSERT_NE(decoded, nullptr);
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  ASSERT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
+                                  encoded.size),
+            AVIF_RESULT_OK);
+}
+
 }  // namespace
 }  // namespace avif
