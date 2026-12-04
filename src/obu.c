@@ -722,3 +722,145 @@ avifBool avifSequenceHeaderParse(avifSequenceHeader * header, const avifROData *
             return AVIF_FALSE;
     }
 }
+
+static avifBool av1SequenceHeaderCheckLimits(const avifROData * sample,
+                                             uint32_t imageSizeLimit,
+                                             uint32_t imageDimensionLimit,
+                                             avifDiagnostics * diag)
+{
+    avifROData obus = *sample;
+
+    while (obus.size > 0) {
+        avifBits bits;
+        avifBitsInit(&bits, obus.data, obus.size);
+
+        const uint32_t obu_forbidden_bit = avifBitsRead(&bits, 1);
+        if (obu_forbidden_bit != 0) {
+            return AVIF_TRUE;
+        }
+        const uint32_t obu_type = avifBitsRead(&bits, 4);
+        const uint32_t obu_extension_flag = avifBitsRead(&bits, 1);
+        const uint32_t obu_has_size_field = avifBitsRead(&bits, 1);
+        avifBitsRead(&bits, 1); // obu_reserved_1bit
+
+        if (obu_extension_flag) {
+            avifBitsRead(&bits, 8);
+        }
+
+        uint32_t obu_size = 0;
+        if (obu_has_size_field) {
+            obu_size = avifBitsReadUleb128(&bits);
+        } else {
+            if (obus.size < (size_t)1 + obu_extension_flag) {
+                return AVIF_TRUE;
+            }
+            const size_t remaining = obus.size - 1 - obu_extension_flag;
+            if (remaining > UINT32_MAX) {
+                return AVIF_TRUE;
+            }
+            obu_size = (uint32_t)remaining;
+        }
+
+        if (bits.error) {
+            return AVIF_TRUE;
+        }
+
+        const uint32_t init_bit_pos = avifBitsReadPos(&bits);
+        const uint32_t init_byte_pos = init_bit_pos >> 3;
+        if (obu_size > obus.size - init_byte_pos) {
+            return AVIF_TRUE;
+        }
+
+        if (obu_type == 1) { // Sequence Header
+            avifBits seqHdrBits;
+            avifSequenceHeader header;
+            memset(&header, 0, sizeof(header));
+            avifBitsInit(&seqHdrBits, obus.data + init_byte_pos, obu_size);
+            if (parseAV1SequenceHeader(&seqHdrBits, &header) &&
+                avifDimensionsTooLarge(header.maxWidth, header.maxHeight, imageSizeLimit, imageDimensionLimit)) {
+                avifDiagnosticsPrintf(diag, "AV1 sequence header dimensions are too large: %ux%u", header.maxWidth, header.maxHeight);
+                return AVIF_FALSE;
+            }
+        }
+
+        obus.data += (size_t)obu_size + init_byte_pos;
+        obus.size -= (size_t)obu_size + init_byte_pos;
+    }
+    return AVIF_TRUE;
+}
+
+#if defined(AVIF_CODEC_AVM)
+static avifBool av2SequenceHeaderCheckLimits(const avifROData * sample,
+                                             uint32_t imageSizeLimit,
+                                             uint32_t imageDimensionLimit,
+                                             avifDiagnostics * diag)
+{
+    avifROData obus = *sample;
+
+    while (obus.size > 0) {
+        avifBits bits;
+        avifBitsInit(&bits, obus.data, obus.size);
+
+        const uint32_t obuSize = avifBitsReadUleb128(&bits);
+        const uint32_t obuHeaderExtensionFlag = avifBitsRead(&bits, 1);
+        const uint32_t obuType = avifBitsRead(&bits, 5);
+        avifBitsRead(&bits, 2); // obu_tlayer_id
+
+        if (obuHeaderExtensionFlag) {
+            avifBitsRead(&bits, 8);
+        }
+
+        if (bits.error) {
+            return AVIF_TRUE;
+        }
+
+        const uint32_t obuHeaderSize = 1 + obuHeaderExtensionFlag;
+        if (obuSize < obuHeaderSize) {
+            return AVIF_TRUE;
+        }
+        const uint32_t obuPayloadSize = obuSize - obuHeaderSize;
+        const uint32_t initBitPos = avifBitsReadPos(&bits);
+        const uint32_t initBytePos = initBitPos >> 3;
+        if (obuPayloadSize > obus.size - initBytePos) {
+            return AVIF_TRUE;
+        }
+
+        if (obuType == OBU_SEQUENCE_HEADER) {
+            avifBits seqHdrBits;
+            avifSequenceHeader header;
+            memset(&header, 0, sizeof(header));
+            avifBitsInit(&seqHdrBits, obus.data + initBytePos, obuPayloadSize);
+            if (parseAV2SequenceHeader(&seqHdrBits, &header) &&
+                avifDimensionsTooLarge(header.maxWidth, header.maxHeight, imageSizeLimit, imageDimensionLimit)) {
+                avifDiagnosticsPrintf(diag, "AV2 sequence header dimensions are too large: %ux%u", header.maxWidth, header.maxHeight);
+                return AVIF_FALSE;
+            }
+        }
+
+        obus.data += (size_t)obuPayloadSize + initBytePos;
+        obus.size -= (size_t)obuPayloadSize + initBytePos;
+    }
+    return AVIF_TRUE;
+}
+#endif // defined(AVIF_CODEC_AVM)
+
+avifBool avifSequenceHeaderCheckLimits(const avifROData * sample,
+                                       avifCodecType codecType,
+                                       uint32_t imageSizeLimit,
+                                       uint32_t imageDimensionLimit,
+                                       avifDiagnostics * diag)
+{
+    if ((imageSizeLimit == 0) && (imageDimensionLimit == 0)) {
+        return AVIF_TRUE;
+    }
+    switch (codecType) {
+        case AVIF_CODEC_TYPE_AV1:
+            return av1SequenceHeaderCheckLimits(sample, imageSizeLimit, imageDimensionLimit, diag);
+#if defined(AVIF_CODEC_AVM)
+        case AVIF_CODEC_TYPE_AV2:
+            return av2SequenceHeaderCheckLimits(sample, imageSizeLimit, imageDimensionLimit, diag);
+#endif
+        default:
+            return AVIF_TRUE;
+    }
+}

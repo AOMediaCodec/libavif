@@ -190,6 +190,100 @@ TEST(AvifDecodeTest, NonPersistentIOBug506387278) {
   }
 }
 
+TEST(AvifDecodeTest, CodedDimensionsRespectImageDimensionLimit) {
+  if (!testutil::Av1EncoderAvailable() || !testutil::Av1DecoderAvailable()) {
+    GTEST_SKIP() << "AV1 codec unavailable, skip test.";
+  }
+
+  ImagePtr image =
+      testutil::CreateImage(/*width=*/64, /*height=*/64, /*depth=*/8,
+                            AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->speed = AVIF_SPEED_FASTEST;
+  testutil::AvifRwData encoded;
+  ASSERT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
+            AVIF_RESULT_OK);
+
+  // Make a copy with container ispe patched from 64x64 down to 32x32 while
+  // keeping the coded 64x64 AV1 frame unchanged so container parsing passes
+  // a 32px limit.
+  std::vector<uint8_t> patched(encoded.data, encoded.data + encoded.size);
+  bool patched_ispe = false;
+  for (size_t i = 0; i + 16 <= patched.size(); ++i) {
+    if (patched[i] == 'i' && patched[i + 1] == 's' && patched[i + 2] == 'p' &&
+        patched[i + 3] == 'e') {
+      const uint32_t w = (static_cast<uint32_t>(patched[i + 8]) << 24) |
+                         (static_cast<uint32_t>(patched[i + 9]) << 16) |
+                         (static_cast<uint32_t>(patched[i + 10]) << 8) |
+                         static_cast<uint32_t>(patched[i + 11]);
+      const uint32_t h = (static_cast<uint32_t>(patched[i + 12]) << 24) |
+                         (static_cast<uint32_t>(patched[i + 13]) << 16) |
+                         (static_cast<uint32_t>(patched[i + 14]) << 8) |
+                         static_cast<uint32_t>(patched[i + 15]);
+      if (w == 64 && h == 64) {
+        patched[i + 11] = 32;
+        patched[i + 15] = 32;
+        patched_ispe = true;
+        break;
+      }
+    }
+  }
+  ASSERT_TRUE(patched_ispe);
+
+  const avifCodecChoice decoders[] = {
+      AVIF_CODEC_CHOICE_AOM,
+      AVIF_CODEC_CHOICE_DAV1D,
+      AVIF_CODEC_CHOICE_LIBGAV1,
+  };
+  for (avifCodecChoice codec : decoders) {
+    if (avifCodecName(codec, AVIF_CODEC_FLAG_CAN_DECODE) == nullptr) {
+      continue;
+    }
+
+    // Exceeds imageDimensionLimit (64 > 32) even with imageSizeLimit disabled.
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    decoder->codecChoice = codec;
+    decoder->imageSizeLimit = 0;
+    decoder->imageDimensionLimit = 32;
+    ASSERT_EQ(
+        avifDecoderSetIOMemory(decoder.get(), patched.data(), patched.size()),
+        AVIF_RESULT_OK);
+    ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(avifDecoderNextImage(decoder.get()),
+              AVIF_RESULT_DECODE_COLOR_FAILED);
+
+    // Exceeds imageSizeLimit (64*64 = 4096 > 4095).
+    DecoderPtr size_decoder(avifDecoderCreate());
+    ASSERT_NE(size_decoder, nullptr);
+    size_decoder->codecChoice = codec;
+    size_decoder->imageSizeLimit = 4095;
+    size_decoder->imageDimensionLimit = 128;
+    ASSERT_EQ(avifDecoderSetIOMemory(size_decoder.get(), patched.data(),
+                                     patched.size()),
+              AVIF_RESULT_OK);
+    ASSERT_EQ(avifDecoderParse(size_decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(avifDecoderNextImage(size_decoder.get()),
+              AVIF_RESULT_DECODE_COLOR_FAILED);
+
+    // Within limits (64 <= 64, 4096 <= 4096) still succeeds.
+    DecoderPtr ok_decoder(avifDecoderCreate());
+    ASSERT_NE(ok_decoder, nullptr);
+    ok_decoder->codecChoice = codec;
+    ok_decoder->imageSizeLimit = 4096;
+    ok_decoder->imageDimensionLimit = 64;
+    ASSERT_EQ(
+        avifDecoderSetIOMemory(ok_decoder.get(), encoded.data, encoded.size),
+        AVIF_RESULT_OK);
+    ASSERT_EQ(avifDecoderParse(ok_decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(avifDecoderNextImage(ok_decoder.get()), AVIF_RESULT_OK);
+  }
+}
+
 }  // namespace
 }  // namespace avif
 

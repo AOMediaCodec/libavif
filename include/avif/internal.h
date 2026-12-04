@@ -819,6 +819,11 @@ typedef struct avifSequenceHeader
 } avifSequenceHeader;
 
 AVIF_NODISCARD avifBool avifSequenceHeaderParse(avifSequenceHeader * header, const avifROData * sample, avifCodecType codecType);
+AVIF_NODISCARD avifBool avifSequenceHeaderCheckLimits(const avifROData * sample,
+                                                      avifCodecType codecType,
+                                                      uint32_t imageSizeLimit,
+                                                      uint32_t imageDimensionLimit,
+                                                      avifDiagnostics * diag);
 
 #if defined(AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI)
 // Subsampling type as defined in ISO/IEC 23008-12:2024/CDAM 2:2025 section 6.5.6.3.

@@ -6909,8 +6909,22 @@ static avifResult avifDecoderDecodeTiles(avifDecoder * decoder, uint32_t nextIma
         tile->codec->maxThreads = decoder->maxThreads;
         tile->codec->imageSizeLimit = decoder->imageSizeLimit;
         tile->codec->imageDimensionLimit = decoder->imageDimensionLimit;
+        if (!avifSequenceHeaderCheckLimits(&sample->data,
+                                           tile->codecType,
+                                           decoder->imageSizeLimit,
+                                           decoder->imageDimensionLimit,
+                                           &decoder->diag)) {
+            return avifGetErrorForItemCategory(tile->input->itemCategory);
+        }
         if (!tile->codec->getNextImage(tile->codec, sample, avifIsAlpha(tile->input->itemCategory), &isLimitedRangeAlpha, tile->image)) {
             avifDiagnosticsPrintf(&decoder->diag, "tile->codec->getNextImage() failed");
+            return avifGetErrorForItemCategory(tile->input->itemCategory);
+        }
+        if (avifDimensionsTooLarge(tile->image->width, tile->image->height, decoder->imageSizeLimit, decoder->imageDimensionLimit)) {
+            avifDiagnosticsPrintf(&decoder->diag,
+                                  "Decoded tile dimensions are too large: %ux%u",
+                                  tile->image->width,
+                                  tile->image->height);
             return avifGetErrorForItemCategory(tile->input->itemCategory);
         }
 
