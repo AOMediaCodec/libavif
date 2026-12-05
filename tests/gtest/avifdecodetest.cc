@@ -130,6 +130,7 @@ TEST(AvifDecodeTest, PeekCompatibleFileTypeBad2) {
 struct NonPersistentIO {
   std::vector<uint8_t> data;
   avifROData ro_data;
+  bool waiting_on_io = false;
 };
 
 // Every read call will explicitly invalidate the pointer returned by the
@@ -137,6 +138,9 @@ struct NonPersistentIO {
 avifResult NonPersistentRead(struct avifIO* io, uint32_t flags, uint64_t offset,
                              size_t size, avifROData* out) {
   NonPersistentIO* io_data = reinterpret_cast<NonPersistentIO*>(io->data);
+  if (io_data->waiting_on_io) {
+    return AVIF_RESULT_WAITING_ON_IO;
+  }
   if (flags != 0 || offset > io_data->ro_data.size) {
     return AVIF_RESULT_IO_ERROR;
   }
@@ -188,6 +192,52 @@ TEST(AvifDecodeTest, NonPersistentIOBug506387278) {
     EXPECT_EQ(avifDecoderNextImage(decoder.get()),
               AVIF_RESULT_NO_IMAGES_REMAINING);
   }
+}
+
+TEST(AvifDecodeTest, NthImageResetClearsBorrowedImagePlanes) {
+  if (!testutil::Av1DecoderAvailable()) {
+    GTEST_SKIP() << "AV1 Codec unavailable, skip test.";
+  }
+
+  const testutil::AvifRwData avif = testutil::ReadFile(
+      std::string(data_path) + "colors-animated-12bpc-keyframes-0-2-3.avif");
+  ASSERT_GT(avif.size, 0u);
+  NonPersistentIO io_data;
+  io_data.ro_data = {/*.data=*/avif.data, /*.size=*/avif.size};
+  avifIO io = {/*.destroy=*/nullptr,
+               /*.read=*/NonPersistentRead,
+               /*.write=*/nullptr,
+               /*.sizeHint=*/avif.size,
+               /*.persistent=*/false,
+               /*.data=*/&io_data};
+
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  avifDecoderSetIO(decoder.get(), &io);
+  ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+  ASSERT_GE(decoder->imageCount, 3);
+
+  // Decode frame 0 so decoder->image holds borrowed codec-owned planes.
+  ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+  ASSERT_NE(decoder->image->yuvPlanes[AVIF_CHAN_Y], nullptr);
+  ASSERT_FALSE(decoder->image->imageOwnsYUVPlanes);
+
+  // Seeking ahead to keyframe 2 resets and destroys the codec. If the new read
+  // returns AVIF_RESULT_WAITING_ON_IO, decoder->image must not retain dangling
+  // pointers to the destroyed codec's buffers.
+  io_data.waiting_on_io = true;
+  EXPECT_EQ(avifDecoderNthImage(decoder.get(), 2), AVIF_RESULT_WAITING_ON_IO);
+  EXPECT_EQ(decoder->image->yuvPlanes[AVIF_CHAN_Y], nullptr);
+  EXPECT_EQ(decoder->image->yuvPlanes[AVIF_CHAN_U], nullptr);
+  EXPECT_EQ(decoder->image->yuvPlanes[AVIF_CHAN_V], nullptr);
+  EXPECT_EQ(decoder->image->yuvRowBytes[AVIF_CHAN_Y], 0u);
+  EXPECT_EQ(decoder->image->alphaPlane, nullptr);
+
+  // Once data becomes available again, seeking to keyframe 2 succeeds cleanly.
+  io_data.waiting_on_io = false;
+  ASSERT_EQ(avifDecoderNthImage(decoder.get(), 2), AVIF_RESULT_OK);
+  EXPECT_EQ(decoder->imageIndex, 2);
+  EXPECT_NE(decoder->image->yuvPlanes[AVIF_CHAN_Y], nullptr);
 }
 
 }  // namespace

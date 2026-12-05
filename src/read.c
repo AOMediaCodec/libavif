@@ -1099,6 +1099,23 @@ static avifDecoderData * avifDecoderDataCreate(void)
     return data;
 }
 
+static void avifDecoderForgetBorrowedImagePlanes(avifImage * image)
+{
+    if (!image) {
+        return;
+    }
+    // Forget any pointers into codec image buffers before destroying the codecs.
+    if (!image->imageOwnsYUVPlanes) {
+        avifImageFreePlanes(image, AVIF_PLANES_YUV);
+    }
+    if (!image->imageOwnsAlphaPlane) {
+        avifImageFreePlanes(image, AVIF_PLANES_A);
+    }
+    if (image->gainMap && image->gainMap->image && !image->gainMap->image->imageOwnsYUVPlanes) {
+        avifImageFreePlanes(image->gainMap->image, AVIF_PLANES_YUV);
+    }
+}
+
 static void avifDecoderDataResetCodec(avifDecoderData * data)
 {
     for (unsigned int i = 0; i < data->tiles.count; ++i) {
@@ -5538,6 +5555,7 @@ static avifBool avifTilesCanBeDecodedWithSameCodecInstance(const avifDecoderData
 static avifResult avifDecoderCreateCodecs(avifDecoder * decoder)
 {
     avifDecoderData * data = decoder->data;
+    avifDecoderForgetBorrowedImagePlanes(decoder->image);
     avifDecoderDataResetCodec(data);
 
     if (data->source == AVIF_DECODER_SOURCE_TRACKS) {
@@ -7304,6 +7322,7 @@ avifResult avifDecoderNthImage(avifDecoder * decoder, uint32_t frameIndex)
         // will force the setup of new AV1 decoder (avifCodec) instances in
         // avifDecoderNextImage().
         decoder->imageIndex = nearestKeyFrame - 1; // prepare to read nearest keyframe
+        avifDecoderForgetBorrowedImagePlanes(decoder->image);
         avifDecoderDataResetCodec(decoder->data);
     }
     for (;;) {
