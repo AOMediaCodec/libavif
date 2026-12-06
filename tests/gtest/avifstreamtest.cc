@@ -216,6 +216,179 @@ TEST(StreamTest, OverflowChecksInMakeRoom) {
             AVIF_RESULT_OUT_OF_MEMORY);
 }
 
+TEST(StreamTest, SkipBitsOverflowRejected) {
+  const uint8_t data[16] = {};
+  avifROData ro_data = {data, sizeof(data)};
+  avifDiagnostics diag;
+  avifROStream ro_stream;
+
+  // Overflowing bit counts from byte-aligned offset must fail without mutating
+  // stream state.
+  for (const size_t huge_bits :
+       {SIZE_MAX, SIZE_MAX - 1, SIZE_MAX - 6, SIZE_MAX - 7, SIZE_MAX - 8}) {
+    avifDiagnosticsClearError(&diag);
+    avifROStreamStart(&ro_stream, &ro_data, &diag, "SkipBitsOverflow");
+    EXPECT_FALSE(avifROStreamSkipBits(&ro_stream, huge_bits));
+    EXPECT_EQ(avifROStreamOffset(&ro_stream), size_t{0});
+    EXPECT_EQ(ro_stream.numUsedBitsInPartialByte, size_t{0});
+    EXPECT_NE(diag.error[0], '\0');
+  }
+
+  // Overflowing bit counts when a partial byte is active must also fail and
+  // preserve both offset and numUsedBitsInPartialByte.
+  avifDiagnosticsClearError(&diag);
+  avifROStreamStart(&ro_stream, &ro_data, &diag, "SkipBitsPartialOverflow");
+  uint32_t bits = 0;
+  ASSERT_TRUE(avifROStreamReadBitsU32(&ro_stream, &bits, 3));
+  ASSERT_EQ(avifROStreamOffset(&ro_stream), size_t{1});
+  ASSERT_EQ(ro_stream.numUsedBitsInPartialByte, size_t{3});
+
+  EXPECT_FALSE(avifROStreamSkipBits(&ro_stream, SIZE_MAX));
+  EXPECT_EQ(avifROStreamOffset(&ro_stream), size_t{1});
+  EXPECT_EQ(ro_stream.numUsedBitsInPartialByte, size_t{3});
+
+  // Skipping exactly to the end of the buffer succeeds; one extra bit fails.
+  const size_t remaining_bits = (sizeof(data) - 1) * 8 + 5;
+  EXPECT_TRUE(avifROStreamSkipBits(&ro_stream, remaining_bits));
+  EXPECT_EQ(avifROStreamOffset(&ro_stream), sizeof(data));
+  EXPECT_EQ(ro_stream.numUsedBitsInPartialByte, size_t{0});
+  EXPECT_FALSE(avifROStreamSkipBits(&ro_stream, 1));
+}
+
+TEST(StreamTest, ReadBitsU32Boundaries) {
+  const uint8_t data[] = {0xFF, 0xFF, 0xFF, 0xFF, 0xAA, 0x55, 0xAA, 0x55, 0x81};
+  avifROData ro_data = {data, sizeof(data)};
+  avifDiagnostics diag;
+  avifDiagnosticsClearError(&diag);
+  avifROStream ro_stream;
+  avifROStreamStart(&ro_stream, &ro_data, &diag, "ReadBitsU32Boundaries");
+
+  uint32_t v = 0x12345678u;
+  EXPECT_TRUE(avifROStreamReadBitsU32(&ro_stream, &v, 0));
+  EXPECT_EQ(v, 0u);
+  EXPECT_EQ(avifROStreamOffset(&ro_stream), size_t{0});
+
+  EXPECT_TRUE(avifROStreamReadBitsU32(&ro_stream, &v, 32));
+  EXPECT_EQ(v, 0xFFFFFFFFu);
+
+  // Unaligned 1-bit + 31-bit split across 4 bytes (0xAA55AA55).
+  EXPECT_TRUE(avifROStreamReadBitsU32(&ro_stream, &v, 1));
+  EXPECT_EQ(v, 1u);
+  EXPECT_TRUE(avifROStreamReadBitsU32(&ro_stream, &v, 31));
+  EXPECT_EQ(v, 0x2A55AA55u);
+
+  // Full 8-bit single-byte read using unsigned mask.
+  EXPECT_TRUE(avifROStreamReadBitsU32(&ro_stream, &v, 8));
+  EXPECT_EQ(v, 0x81u);
+
+  // Out-of-range bit count and truncated read must be rejected.
+  EXPECT_FALSE(avifROStreamReadBitsU32(&ro_stream, &v, 33));
+  EXPECT_FALSE(avifROStreamReadBitsU32(&ro_stream, &v, 1));
+}
+
+TEST(StreamTest, ReadSubstreamNormalAndTruncated) {
+  const uint8_t data[] = {0x10, 0x20, 0x30, 0x40, 0x50, 0x60};
+  avifROData ro_data = {data, sizeof(data)};
+  avifDiagnostics diag;
+  avifDiagnosticsClearError(&diag);
+  avifROStream parent;
+  avifROStreamStart(&parent, &ro_data, &diag, "Parent");
+
+  // Slice first 2 bytes into a child substream.
+  avifROData sub_data;
+  avifROStream sub_stream;
+  ASSERT_TRUE(
+      avifROStreamReadSubstream(&parent, &sub_data, &sub_stream, 2, "Child1"));
+  EXPECT_EQ(avifROStreamOffset(&parent), size_t{2});
+  EXPECT_EQ(avifROStreamRemainingBytes(&parent), size_t{4});
+  EXPECT_EQ(sub_data.data, data);
+  EXPECT_EQ(sub_data.size, size_t{2});
+  EXPECT_EQ(avifROStreamRemainingBytes(&sub_stream), size_t{2});
+
+  uint16_t v16 = 0;
+  ASSERT_TRUE(avifROStreamReadU16(&sub_stream, &v16));
+  EXPECT_EQ(v16, 0x1020u);
+  // Child substream cannot read into parent's remaining bytes.
+  uint8_t extra = 0;
+  EXPECT_FALSE(avifROStreamRead(&sub_stream, &extra, 1));
+
+  // Nested substream from remaining 4 bytes.
+  avifROData sub2_data;
+  avifROStream sub2_stream;
+  ASSERT_TRUE(
+      avifROStreamReadSubstream(&parent, &sub2_data, &sub2_stream, 4, nullptr));
+  EXPECT_EQ(avifROStreamOffset(&parent), sizeof(data));
+  EXPECT_EQ(sub2_stream.diagContext, parent.diagContext);
+
+  avifROData grand_data;
+  avifROStream grand_stream;
+  ASSERT_TRUE(avifROStreamReadSubstream(&sub2_stream, &grand_data,
+                                        &grand_stream, 2, "Grandchild"));
+  ASSERT_TRUE(avifROStreamReadU16(&grand_stream, &v16));
+  EXPECT_EQ(v16, 0x3040u);
+  ASSERT_TRUE(avifROStreamReadU16(&sub2_stream, &v16));
+  EXPECT_EQ(v16, 0x5060u);
+
+  // Zero-byte substream on exhausted stream and NULL-backed empty stream.
+  avifROData empty_sub_data;
+  avifROStream empty_sub_stream;
+  EXPECT_TRUE(avifROStreamReadSubstream(&parent, &empty_sub_data,
+                                        &empty_sub_stream, 0, "Empty"));
+  EXPECT_EQ(empty_sub_data.size, size_t{0});
+
+  avifROData null_data = {nullptr, 0};
+  avifROStream null_stream;
+  avifROStreamStart(&null_stream, &null_data, &diag, "NullParent");
+  EXPECT_TRUE(avifROStreamReadSubstream(&null_stream, &empty_sub_data,
+                                        &empty_sub_stream, 0, "NullEmpty"));
+  EXPECT_EQ(empty_sub_data.data, nullptr);
+  EXPECT_EQ(empty_sub_data.size, size_t{0});
+  EXPECT_EQ(avifROStreamCurrent(&empty_sub_stream), nullptr);
+  uint8_t dummy_byte = 0xAB;
+  EXPECT_TRUE(avifROStreamRead(&empty_sub_stream, &dummy_byte, 0));
+  EXPECT_EQ(dummy_byte, 0xAB);
+  EXPECT_EQ(avifROStreamOffset(&empty_sub_stream), size_t{0});
+  char str_buf[8] = "keep";
+  EXPECT_FALSE(
+      avifROStreamReadString(&empty_sub_stream, str_buf, sizeof(str_buf)));
+  EXPECT_STREQ(str_buf, "keep");
+
+  // Truncated substream requests fail and leave parent offset and output
+  // objects untouched.
+  avifDiagnosticsClearError(&diag);
+  avifROStreamStart(&parent, &ro_data, &diag, "ParentTrunc");
+  ASSERT_TRUE(avifROStreamSkip(&parent, 2));
+
+  avifROData sentinel_data = {data + 1, 3};
+  avifROStream sentinel_stream;
+  avifROStreamStart(&sentinel_stream, &sentinel_data, &diag, "Sentinel");
+  ASSERT_TRUE(avifROStreamSkip(&sentinel_stream, 1));
+  avifROData out_data = sentinel_data;
+  avifROStream out_stream = sentinel_stream;
+
+  EXPECT_FALSE(
+      avifROStreamReadSubstream(&parent, &out_data, &out_stream, 5, "TooBig"));
+  EXPECT_EQ(avifROStreamOffset(&parent), size_t{2});
+  EXPECT_NE(diag.error[0], '\0');
+  EXPECT_EQ(out_data.data, sentinel_data.data);
+  EXPECT_EQ(out_data.size, sentinel_data.size);
+  EXPECT_EQ(out_stream.raw, sentinel_stream.raw);
+  EXPECT_EQ(out_stream.offset, sentinel_stream.offset);
+  EXPECT_EQ(out_stream.numUsedBitsInPartialByte,
+            sentinel_stream.numUsedBitsInPartialByte);
+  EXPECT_EQ(out_stream.diag, sentinel_stream.diag);
+  EXPECT_EQ(out_stream.diagContext, sentinel_stream.diagContext);
+
+  EXPECT_FALSE(avifROStreamReadSubstream(&parent, &out_data, &out_stream,
+                                         SIZE_MAX, "Huge"));
+  EXPECT_EQ(avifROStreamOffset(&parent), size_t{2});
+  EXPECT_EQ(out_data.data, sentinel_data.data);
+  EXPECT_EQ(out_data.size, sentinel_data.size);
+  EXPECT_EQ(out_stream.raw, sentinel_stream.raw);
+  EXPECT_EQ(out_stream.offset, sentinel_stream.offset);
+  EXPECT_EQ(out_stream.diagContext, sentinel_stream.diagContext);
+}
+
 //------------------------------------------------------------------------------
 
 }  // namespace
