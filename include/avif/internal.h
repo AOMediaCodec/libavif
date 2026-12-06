@@ -797,6 +797,11 @@ AVIF_NODISCARD avifBool avifROStreamReadBitsU8(avifROStream * stream, uint8_t * 
 AVIF_NODISCARD avifBool avifROStreamReadBitsU16(avifROStream * stream, uint16_t * v, size_t bitCount);
 AVIF_NODISCARD avifBool avifROStreamReadBitsU32(avifROStream * stream, uint32_t * v, size_t bitCount);
 
+// Note: Although avifExtentMerge() is only used in src/read.c and could be a static
+// function in that file, it is defined as an internal global function so that it can be
+// tested by unit tests.
+AVIF_NODISCARD avifResult avifExtentMerge(avifExtent * dst, const avifExtent * src);
+
 typedef struct avifRWStream
 {
     avifRWData * raw;

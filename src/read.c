@@ -1280,21 +1280,18 @@ static avifResult avifDecoderItemMaxExtent(const avifDecoderItem * item, const a
                 remainingOffset -= extentSize;
                 continue;
             } else {
-                if (remainingOffset > UINT64_MAX - startOffset) {
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                startOffset += remainingOffset;
-                extentSize -= (size_t)remainingOffset;
+                AVIF_CHECKERR(avifSafeAddU64(startOffset, remainingOffset, &startOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+                size_t remainingOffsetSize;
+                AVIF_CHECKERR(avifCheckedU64ToSize(remainingOffset, &remainingOffsetSize), AVIF_RESULT_BMFF_PARSE_FAILED);
+                extentSize -= remainingOffsetSize;
                 remainingOffset = 0;
             }
         }
 
         const size_t usedExtentSize = (extentSize < remainingBytes) ? extentSize : remainingBytes;
 
-        if (usedExtentSize > UINT64_MAX - startOffset) {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
-        }
-        const uint64_t endOffset = startOffset + usedExtentSize;
+        uint64_t endOffset;
+        AVIF_CHECKERR(avifSafeAddU64(startOffset, usedExtentSize, &endOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
 
         if (minOffset > startOffset) {
             minOffset = startOffset;
@@ -1316,12 +1313,7 @@ static avifResult avifDecoderItemMaxExtent(const avifDecoderItem * item, const a
 
     outExtent->offset = minOffset;
     const uint64_t extentLength = maxOffset - minOffset;
-#if UINT64_MAX > SIZE_MAX
-    if (extentLength > SIZE_MAX) {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-#endif
-    outExtent->size = (size_t)extentLength;
+    AVIF_CHECKERR(avifCheckedU64ToSize(extentLength, &outExtent->size), AVIF_RESULT_BMFF_PARSE_FAILED);
     return AVIF_RESULT_OK;
 }
 
@@ -1562,7 +1554,8 @@ static avifResult avifDecoderItemRead(avifDecoderItem * item,
     }
     const size_t maxOutputSize = item->size - offset;
     const size_t readOutputSize = (partialByteCount && (partialByteCount < maxOutputSize)) ? partialByteCount : maxOutputSize;
-    const size_t totalBytesToRead = offset + readOutputSize;
+    size_t totalBytesToRead;
+    AVIF_CHECKERR(avifSafeAddSize(offset, readOutputSize, &totalBytesToRead), AVIF_RESULT_TRUNCATED_DATA);
 
     // If there is a single extent for this item and the source of the read buffer is going to be
     // persistent for the lifetime of the avifDecoder (whether it comes from its own internal
@@ -1595,13 +1588,11 @@ static avifResult avifDecoderItemRead(avifDecoderItem * item,
 
         avifROData offsetBuffer;
         if (idatBuffer) {
-            if (extent->offset > idatBuffer->size) {
+            size_t extentOffset;
+            if (!avifCheckedU64ToSize(extent->offset, &extentOffset) || (extentOffset > idatBuffer->size)) {
                 avifDiagnosticsPrintf(diag, "Item ID %u has impossible extent offset in idat buffer", item->id);
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            // Since extent->offset (a uint64_t) is not bigger than idatBuffer->size (a size_t),
-            // it is safe to cast extent->offset to size_t.
-            const size_t extentOffset = (size_t)extent->offset;
             if (extent->size > idatBuffer->size - extentOffset) {
                 avifDiagnosticsPrintf(diag, "Item ID %u has impossible extent size in idat buffer", item->id);
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
@@ -1776,7 +1767,7 @@ static avifResult avifDecoderAdoptGridTileCodecTypeIfNeeded(avifDecoder * decode
     if ((info->grid.rows > 0) && (info->grid.columns > 0)) {
         // The number of tiles was verified in avifDecoderItemReadAndParse().
         const uint32_t numTiles = info->grid.rows * info->grid.columns;
-        uint32_t * dimgIdxToItemIdx = (uint32_t *)avifAlloc(numTiles * sizeof(uint32_t));
+        uint32_t * dimgIdxToItemIdx = (uint32_t *)avifAllocArray(numTiles, sizeof(uint32_t));
         AVIF_CHECKERR(dimgIdxToItemIdx != NULL, AVIF_RESULT_OUT_OF_MEMORY);
         avifResult result = avifFillDimgIdxToItemIdxArray(dimgIdxToItemIdx, numTiles, item);
         if (result == AVIF_RESULT_OK) {
@@ -2007,6 +1998,8 @@ static avifResult avifDecoderFindMetadata(avifDecoder * decoder, avifMeta * meta
 
             // Advance past Annex A.2.1's header
             BEGIN_STREAM(exifBoxStream, exifContents.data, exifContents.size, &decoder->diag, "Exif header");
+            avifROData exifPayloadData;
+            avifROStream exifPayloadStream;
 #if defined(AVIF_ENABLE_EXPERIMENTAL_MINI)
             // The MinimizedImageBox does not signal the exifTiffHeaderOffset.
             if (!meta->fromMiniBox)
@@ -2015,14 +2008,28 @@ static avifResult avifDecoderFindMetadata(avifDecoder * decoder, avifMeta * meta
                 uint32_t exifTiffHeaderOffset;
                 AVIF_CHECKERR(avifROStreamReadU32(&exifBoxStream, &exifTiffHeaderOffset),
                               AVIF_RESULT_INVALID_EXIF_PAYLOAD); // unsigned int(32) exif_tiff_header_offset;
+                AVIF_CHECKERR(avifROStreamReadSubstream(&exifBoxStream,
+                                                        &exifPayloadData,
+                                                        &exifPayloadStream,
+                                                        avifROStreamRemainingBytes(&exifBoxStream),
+                                                        "Exif payload"),
+                              AVIF_RESULT_INVALID_EXIF_PAYLOAD);
                 size_t expectedExifTiffHeaderOffset;
-                AVIF_CHECKRES(avifGetExifTiffHeaderOffset(avifROStreamCurrent(&exifBoxStream),
-                                                          avifROStreamRemainingBytes(&exifBoxStream),
-                                                          &expectedExifTiffHeaderOffset));
+                AVIF_CHECKRES(avifGetExifTiffHeaderOffset(exifPayloadData.data, exifPayloadData.size, &expectedExifTiffHeaderOffset));
                 AVIF_CHECKERR(exifTiffHeaderOffset == expectedExifTiffHeaderOffset, AVIF_RESULT_INVALID_EXIF_PAYLOAD);
             }
+#if defined(AVIF_ENABLE_EXPERIMENTAL_MINI)
+            else {
+                AVIF_CHECKERR(avifROStreamReadSubstream(&exifBoxStream,
+                                                        &exifPayloadData,
+                                                        &exifPayloadStream,
+                                                        avifROStreamRemainingBytes(&exifBoxStream),
+                                                        "Exif payload"),
+                              AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+            }
+#endif
 
-            AVIF_CHECKRES(avifRWDataSet(&image->exif, avifROStreamCurrent(&exifBoxStream), avifROStreamRemainingBytes(&exifBoxStream)));
+            AVIF_CHECKRES(avifRWDataSet(&image->exif, exifPayloadData.data, exifPayloadData.size));
         } else if (!decoder->ignoreXMP && !memcmp(item->type, "mime", 4) &&
                    !strcmp(item->contentType.contentType, AVIF_CONTENT_TYPE_XMP)) {
             avifROData xmpContents;
@@ -2172,7 +2179,8 @@ static avifResult avifParseItemLocationBox(avifMeta * meta, const uint8_t * raw,
 
             avifExtent * extent = (avifExtent *)avifArrayPush(&item->extents);
             AVIF_CHECKERR(extent != NULL, AVIF_RESULT_OUT_OF_MEMORY);
-            if (extentOffset > UINT64_MAX - baseOffset) {
+            uint64_t offset;
+            if (!avifSafeAddU64(baseOffset, extentOffset, &offset)) {
                 avifDiagnosticsPrintf(diag,
                                       "Item ID [%u] contains an extent offset which overflows: [base: %" PRIu64 " offset:%" PRIu64 "]",
                                       itemID,
@@ -2180,16 +2188,13 @@ static avifResult avifParseItemLocationBox(avifMeta * meta, const uint8_t * raw,
                                       extentOffset);
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            uint64_t offset = baseOffset + extentOffset;
             extent->offset = offset;
-#if UINT64_MAX > SIZE_MAX
-            if (extentLength > SIZE_MAX) {
+            if (!avifCheckedU64ToSize(extentLength, &extent->size)) {
                 avifDiagnosticsPrintf(diag, "Item ID [%u] contains an extent length which overflows: [%" PRIu64 "]", itemID, extentLength);
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-#endif
-            extent->size = (size_t)extentLength;
-            if (extent->size > SIZE_MAX - item->size) {
+            size_t newItemSize;
+            if (!avifSafeAddSize(item->size, extent->size, &newItemSize)) {
                 avifDiagnosticsPrintf(diag,
                                       "Item ID [%u] contains an extent length which overflows the item size: [%zu, %zu]",
                                       itemID,
@@ -2197,7 +2202,7 @@ static avifResult avifParseItemLocationBox(avifMeta * meta, const uint8_t * raw,
                                       item->size);
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            item->size += extent->size;
+            item->size = newItemSize;
         }
     }
     return AVIF_RESULT_OK;
@@ -2601,7 +2606,7 @@ static avifBool avifParseColourInformationBox(avifProperty * prop, uint64_t rawO
         // Remember the offset of the ICC payload relative to the beginning of the stream. A direct pointer cannot be stored
         // because decoder->io->persistent could have been AVIF_FALSE when obtaining raw through decoder->io->read().
         // The bytes could be copied now instead of remembering the offset, but it is as invasive as passing rawOffset everywhere.
-        colr->iccOffset = rawOffset + avifROStreamOffset(&s);
+        AVIF_CHECK(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &colr->iccOffset));
         colr->iccSize = avifROStreamRemainingBytes(&s);
         if (colr->iccSize == 0) {
             avifDiagnosticsPrintf(diag, "Box[colr] contains empty ICC_profile");
@@ -3022,56 +3027,54 @@ static avifResult avifParseItemPropertyContainerBox(avifPropertyArray * properti
         avifBoxHeader header;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &header), AVIF_RESULT_BMFF_PARSE_FAILED);
 
+        uint64_t boxOffset;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &boxOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        avifROData boxData;
+        avifROStream boxStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &boxData, &boxStream, header.size, s.diagContext), AVIF_RESULT_BMFF_PARSE_FAILED);
+
         avifProperty * prop = (avifProperty *)avifArrayPush(properties);
         AVIF_CHECKERR(prop != NULL, AVIF_RESULT_OUT_OF_MEMORY);
         memcpy(prop->type, header.type, 4);
         prop->isOpaque = AVIF_FALSE;
         if (!memcmp(header.type, "ispe", 4)) {
-            AVIF_CHECKERR(avifParseImageSpatialExtentsProperty(prop, avifROStreamCurrent(&s), header.size, diag),
-                          AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseImageSpatialExtentsProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if ((!memcmp(header.type, "auxC", 4) && !isTrack) || (!memcmp(header.type, "auxi", 4) && isTrack)) {
-            AVIF_CHECKERR(avifParseAuxiliaryTypeProperty(prop, avifROStreamCurrent(&s), header.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseAuxiliaryTypeProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "colr", 4)) {
-            AVIF_CHECKERR(avifParseColourInformationBox(prop, rawOffset + avifROStreamOffset(&s), avifROStreamCurrent(&s), header.size, diag),
-                          AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseColourInformationBox(prop, boxOffset, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "av1C", 4)) {
-            AVIF_CHECKERR(avifParseCodecConfigurationBoxProperty(prop, avifROStreamCurrent(&s), header.size, "av1C", diag),
+            AVIF_CHECKERR(avifParseCodecConfigurationBoxProperty(prop, boxData.data, boxData.size, "av1C", diag),
                           AVIF_RESULT_BMFF_PARSE_FAILED);
 #if defined(AVIF_CODEC_AVM)
         } else if (!memcmp(header.type, "av2C", 4)) {
-            AVIF_CHECKERR(avifParseCodecConfigurationBoxProperty(prop, avifROStreamCurrent(&s), header.size, "av2C", diag),
+            AVIF_CHECKERR(avifParseCodecConfigurationBoxProperty(prop, boxData.data, boxData.size, "av2C", diag),
                           AVIF_RESULT_BMFF_PARSE_FAILED);
 #endif
         } else if (!memcmp(header.type, "pasp", 4)) {
-            AVIF_CHECKERR(avifParsePixelAspectRatioBoxProperty(prop, avifROStreamCurrent(&s), header.size, diag),
-                          AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParsePixelAspectRatioBoxProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "clap", 4)) {
-            AVIF_CHECKERR(avifParseCleanApertureBoxProperty(prop, avifROStreamCurrent(&s), header.size, diag),
-                          AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseCleanApertureBoxProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "irot", 4)) {
-            AVIF_CHECKERR(avifParseImageRotationProperty(prop, avifROStreamCurrent(&s), header.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseImageRotationProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "imir", 4)) {
-            AVIF_CHECKERR(avifParseImageMirrorProperty(prop, avifROStreamCurrent(&s), header.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseImageMirrorProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "pixi", 4)) {
-            AVIF_CHECKRES(avifParsePixelInformationProperty(prop, avifROStreamCurrent(&s), header.size, diag));
+            AVIF_CHECKRES(avifParsePixelInformationProperty(prop, boxData.data, boxData.size, diag));
         } else if (!memcmp(header.type, "a1op", 4)) {
-            AVIF_CHECKERR(avifParseOperatingPointSelectorProperty(prop, avifROStreamCurrent(&s), header.size, diag),
-                          AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseOperatingPointSelectorProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "lsel", 4)) {
-            AVIF_CHECKERR(avifParseLayerSelectorProperty(prop, avifROStreamCurrent(&s), header.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseLayerSelectorProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "a1lx", 4)) {
-            AVIF_CHECKERR(avifParseAV1LayeredImageIndexingProperty(prop, avifROStreamCurrent(&s), header.size, diag),
-                          AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseAV1LayeredImageIndexingProperty(prop, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "clli", 4)) {
-            AVIF_CHECKRES(avifParseContentLightLevelInformationBox(prop, avifROStreamCurrent(&s), header.size, diag));
+            AVIF_CHECKRES(avifParseContentLightLevelInformationBox(prop, boxData.data, boxData.size, diag));
         } else {
             prop->isOpaque = AVIF_TRUE;
             memset(&prop->u.opaque, 0, sizeof(prop->u.opaque));
             memcpy(prop->u.opaque.usertype, header.usertype, sizeof(prop->u.opaque.usertype));
-            AVIF_CHECKRES(avifRWDataSet(&prop->u.opaque.boxPayload, avifROStreamCurrent(&s), header.size));
+            AVIF_CHECKRES(avifRWDataSet(&prop->u.opaque.boxPayload, boxData.data, boxData.size));
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, header.size), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
     return AVIF_RESULT_OK;
 }
@@ -3296,14 +3299,19 @@ static avifResult avifParseItemPropertiesBox(avifMeta * meta, uint64_t rawOffset
         return AVIF_RESULT_BMFF_PARSE_FAILED;
     }
 
+    uint64_t ipcoOffset;
+    AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &ipcoOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+    avifROData ipcoData;
+    avifROStream ipcoStream;
+    AVIF_CHECKERR(avifROStreamReadSubstream(&s, &ipcoData, &ipcoStream, ipcoHeader.size, "Box[ipco]"), AVIF_RESULT_BMFF_PARSE_FAILED);
+
     // Read all item properties inside of ItemPropertyContainerBox
     AVIF_CHECKRES(avifParseItemPropertyContainerBox(&meta->properties,
-                                                    rawOffset + avifROStreamOffset(&s),
-                                                    avifROStreamCurrent(&s),
-                                                    ipcoHeader.size,
+                                                    ipcoOffset,
+                                                    ipcoData.data,
+                                                    ipcoData.size,
                                                     /*isTrack=*/AVIF_FALSE,
                                                     diag));
-    AVIF_CHECKERR(avifROStreamSkip(&s, ipcoHeader.size), AVIF_RESULT_BMFF_PARSE_FAILED);
 
     uint32_t versionAndFlagsSeen[MAX_IPMA_VERSION_AND_FLAGS_SEEN];
     uint32_t versionAndFlagsSeenCount = 0;
@@ -3313,9 +3321,13 @@ static avifResult avifParseItemPropertiesBox(avifMeta * meta, uint64_t rawOffset
         avifBoxHeader ipmaHeader;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &ipmaHeader), AVIF_RESULT_BMFF_PARSE_FAILED);
 
+        avifROData ipmaData;
+        avifROStream ipmaStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &ipmaData, &ipmaStream, ipmaHeader.size, "Box[ipma]"), AVIF_RESULT_BMFF_PARSE_FAILED);
+
         if (!memcmp(ipmaHeader.type, "ipma", 4)) {
             uint32_t versionAndFlags;
-            AVIF_CHECKRES(avifParseItemPropertyAssociation(meta, avifROStreamCurrent(&s), ipmaHeader.size, diag, &versionAndFlags));
+            AVIF_CHECKRES(avifParseItemPropertyAssociation(meta, ipmaData.data, ipmaData.size, diag, &versionAndFlags));
             for (uint32_t i = 0; i < versionAndFlagsSeenCount; ++i) {
                 if (versionAndFlagsSeen[i] == versionAndFlags) {
                     // BMFF (ISO/IEC 14496-12:2022) 8.11.14.1 - There shall be at most one
@@ -3336,8 +3348,6 @@ static avifResult avifParseItemPropertiesBox(avifMeta * meta, uint64_t rawOffset
             avifDiagnosticsPrintf(diag, "Box[iprp] contains a box that isn't type 'ipma'");
             return AVIF_RESULT_BMFF_PARSE_FAILED;
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, ipmaHeader.size), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
     return AVIF_RESULT_OK;
 }
@@ -3415,15 +3425,17 @@ static avifResult avifParseItemInfoBox(avifMeta * meta, const uint8_t * raw, siz
         avifBoxHeader infeHeader;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &infeHeader), AVIF_RESULT_BMFF_PARSE_FAILED);
 
+        avifROData infeData;
+        avifROStream infeStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &infeData, &infeStream, infeHeader.size, "Box[infe]"), AVIF_RESULT_BMFF_PARSE_FAILED);
+
         if (!memcmp(infeHeader.type, "infe", 4)) {
-            AVIF_CHECKRES(avifParseItemInfoEntry(meta, avifROStreamCurrent(&s), infeHeader.size, diag));
+            AVIF_CHECKRES(avifParseItemInfoEntry(meta, infeData.data, infeData.size, diag));
         } else {
             // These must all be type infe
             avifDiagnosticsPrintf(diag, "Box[iinf] contains a box that isn't type 'infe'");
             return AVIF_RESULT_BMFF_PARSE_FAILED;
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, infeHeader.size), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
 
     return AVIF_RESULT_OK;
@@ -3444,7 +3456,10 @@ static avifResult avifParseItemReferenceBox(avifMeta * meta, const uint8_t * raw
         avifBoxHeader irefHeader;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &irefHeader), AVIF_RESULT_BMFF_PARSE_FAILED);
 
-        BEGIN_STREAM(refStream, avifROStreamCurrent(&s), irefHeader.size, diag, "Box[iref] SingleItemTypeReference");
+        avifROData refData;
+        avifROStream refStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &refData, &refStream, irefHeader.size, "Box[iref] SingleItemTypeReference"),
+                      AVIF_RESULT_BMFF_PARSE_FAILED);
 
         uint32_t fromID = 0;
         if (version == 0) {
@@ -3507,8 +3522,6 @@ static avifResult avifParseItemReferenceBox(avifMeta * meta, const uint8_t * raw
                 AVIF_CHECKRES(avifAddDimgInput(item, dimgInput));
             }
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, irefHeader.size), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
 
     return AVIF_RESULT_OK;
@@ -3521,7 +3534,11 @@ static avifResult avifParseGroupsListBox(avifMeta * meta, const uint8_t * raw, s
     while (avifROStreamHasBytesLeft(&s, 1)) {
         avifBoxHeader groupHeader;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &groupHeader), AVIF_RESULT_BMFF_PARSE_FAILED);
-        BEGIN_STREAM(groupStream, avifROStreamCurrent(&s), groupHeader.size, diag, "Box[grpl] EntityToGroup");
+
+        avifROData groupData;
+        avifROStream groupStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &groupData, &groupStream, groupHeader.size, "Box[grpl] EntityToGroup"),
+                      AVIF_RESULT_BMFF_PARSE_FAILED);
         // We don't check the flag or version as they depend on the grouping type (and for simplicity).
         // ISO/IEC 14496-12:2024 Section 8.15.3.2
         //   version shall be 0 unless defined otherwise for the grouping_type. Any values of flags such that
@@ -3542,8 +3559,6 @@ static avifResult avifParseGroupsListBox(avifMeta * meta, const uint8_t * raw, s
             AVIF_CHECKERR(entityId != NULL, AVIF_RESULT_OUT_OF_MEMORY);
             AVIF_CHECKERR(avifROStreamReadU32(&groupStream, entityId), AVIF_RESULT_BMFF_PARSE_FAILED);
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, groupHeader.size), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
 
     return AVIF_RESULT_OK;
@@ -3564,10 +3579,16 @@ static avifResult avifParseMetaBox(avifMeta * meta, uint64_t rawOffset, const ui
         avifBoxHeader header;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &header), AVIF_RESULT_BMFF_PARSE_FAILED);
 
+        uint64_t boxOffset;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &boxOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        avifROData boxData;
+        avifROStream boxStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &boxData, &boxStream, header.size, s.diagContext), AVIF_RESULT_BMFF_PARSE_FAILED);
+
         if (firstBox) {
             if (!memcmp(header.type, "hdlr", 4)) {
                 uint8_t handlerType[4];
-                AVIF_CHECKERR(avifParseHandlerBox(avifROStreamCurrent(&s), header.size, handlerType, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+                AVIF_CHECKERR(avifParseHandlerBox(boxData.data, boxData.size, handlerType, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
                 // HEIF (ISO/IEC 23008-12:2022), Section 6.2:
                 //   The handler type for the MetaBox shall be 'pict'.
                 if (memcmp(handlerType, "pict", 4) != 0) {
@@ -3585,28 +3606,26 @@ static avifResult avifParseMetaBox(avifMeta * meta, uint64_t rawOffset, const ui
             return AVIF_RESULT_BMFF_PARSE_FAILED;
         } else if (!memcmp(header.type, "iloc", 4)) {
             AVIF_CHECKERR(uniqueBoxSeen(&uniqueBoxFlags, AVIF_UNIQUE_ILOC, "meta", "iloc", diag), AVIF_RESULT_BMFF_PARSE_FAILED);
-            AVIF_CHECKRES(avifParseItemLocationBox(meta, avifROStreamCurrent(&s), header.size, diag));
+            AVIF_CHECKRES(avifParseItemLocationBox(meta, boxData.data, boxData.size, diag));
         } else if (!memcmp(header.type, "pitm", 4)) {
             AVIF_CHECKERR(uniqueBoxSeen(&uniqueBoxFlags, AVIF_UNIQUE_PITM, "meta", "pitm", diag), AVIF_RESULT_BMFF_PARSE_FAILED);
-            AVIF_CHECKERR(avifParsePrimaryItemBox(meta, avifROStreamCurrent(&s), header.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParsePrimaryItemBox(meta, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "idat", 4)) {
             AVIF_CHECKERR(uniqueBoxSeen(&uniqueBoxFlags, AVIF_UNIQUE_IDAT, "meta", "idat", diag), AVIF_RESULT_BMFF_PARSE_FAILED);
-            AVIF_CHECKERR(avifParseItemDataBox(meta, avifROStreamCurrent(&s), header.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseItemDataBox(meta, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
         } else if (!memcmp(header.type, "iprp", 4)) {
             AVIF_CHECKERR(uniqueBoxSeen(&uniqueBoxFlags, AVIF_UNIQUE_IPRP, "meta", "iprp", diag), AVIF_RESULT_BMFF_PARSE_FAILED);
-            AVIF_CHECKRES(avifParseItemPropertiesBox(meta, rawOffset + avifROStreamOffset(&s), avifROStreamCurrent(&s), header.size, diag));
+            AVIF_CHECKRES(avifParseItemPropertiesBox(meta, boxOffset, boxData.data, boxData.size, diag));
         } else if (!memcmp(header.type, "iinf", 4)) {
             AVIF_CHECKERR(uniqueBoxSeen(&uniqueBoxFlags, AVIF_UNIQUE_IINF, "meta", "iinf", diag), AVIF_RESULT_BMFF_PARSE_FAILED);
-            AVIF_CHECKRES(avifParseItemInfoBox(meta, avifROStreamCurrent(&s), header.size, diag));
+            AVIF_CHECKRES(avifParseItemInfoBox(meta, boxData.data, boxData.size, diag));
         } else if (!memcmp(header.type, "iref", 4)) {
             AVIF_CHECKERR(uniqueBoxSeen(&uniqueBoxFlags, AVIF_UNIQUE_IREF, "meta", "iref", diag), AVIF_RESULT_BMFF_PARSE_FAILED);
-            AVIF_CHECKRES(avifParseItemReferenceBox(meta, avifROStreamCurrent(&s), header.size, diag));
+            AVIF_CHECKRES(avifParseItemReferenceBox(meta, boxData.data, boxData.size, diag));
         } else if (!memcmp(header.type, "grpl", 4)) {
             AVIF_CHECKERR(uniqueBoxSeen(&uniqueBoxFlags, AVIF_UNIQUE_GRPL, "meta", "grpl", diag), AVIF_RESULT_BMFF_PARSE_FAILED);
-            AVIF_CHECKRES(avifParseGroupsListBox(meta, avifROStreamCurrent(&s), header.size, diag));
+            AVIF_CHECKRES(avifParseGroupsListBox(meta, boxData.data, boxData.size, diag));
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, header.size), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
     if (firstBox) {
         // The meta box must not be empty (it must contain at least a hdlr box)
@@ -3840,6 +3859,13 @@ static avifResult avifParseSampleDescriptionBox(avifSampleTable * sampleTable,
         avifBoxHeader sampleEntryHeader;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &sampleEntryHeader), AVIF_RESULT_BMFF_PARSE_FAILED);
 
+        uint64_t sampleEntryOffset;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &sampleEntryOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        avifROData sampleEntryData;
+        avifROStream sampleEntryStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &sampleEntryData, &sampleEntryStream, sampleEntryHeader.size, "Box[stsd] SampleEntry"),
+                      AVIF_RESULT_BMFF_PARSE_FAILED);
+
         avifSampleDescription * description = (avifSampleDescription *)avifArrayPush(&sampleTable->sampleDescriptions);
         AVIF_CHECKERR(description != NULL, AVIF_RESULT_OUT_OF_MEMORY);
         if (!avifArrayCreate(&description->properties, sizeof(avifProperty), 16)) {
@@ -3847,21 +3873,30 @@ static avifResult avifParseSampleDescriptionBox(avifSampleTable * sampleTable,
             return AVIF_RESULT_OUT_OF_MEMORY;
         }
         memcpy(description->format, sampleEntryHeader.type, sizeof(description->format));
-        const size_t sampleEntryBytes = sampleEntryHeader.size;
         if (avifGetCodecType(description->format) != AVIF_CODEC_TYPE_UNKNOWN) {
-            if (sampleEntryBytes < VISUALSAMPLEENTRY_SIZE) {
+            if (!avifROStreamHasBytesLeft(&sampleEntryStream, VISUALSAMPLEENTRY_SIZE)) {
                 avifDiagnosticsPrintf(diag, "Not enough bytes to parse VisualSampleEntry");
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
+            AVIF_CHECKERR(avifROStreamSkip(&sampleEntryStream, VISUALSAMPLEENTRY_SIZE), AVIF_RESULT_BMFF_PARSE_FAILED);
+            uint64_t propOffset;
+            AVIF_CHECKERR(avifSafeAddU64(sampleEntryOffset, avifROStreamOffset(&sampleEntryStream), &propOffset),
+                          AVIF_RESULT_BMFF_PARSE_FAILED);
+            avifROData propData;
+            avifROStream propStream;
+            AVIF_CHECKERR(avifROStreamReadSubstream(&sampleEntryStream,
+                                                    &propData,
+                                                    &propStream,
+                                                    avifROStreamRemainingBytes(&sampleEntryStream),
+                                                    "Box[stsd] VisualSampleEntry"),
+                          AVIF_RESULT_BMFF_PARSE_FAILED);
             AVIF_CHECKRES(avifParseItemPropertyContainerBox(&description->properties,
-                                                            rawOffset + avifROStreamOffset(&s) + VISUALSAMPLEENTRY_SIZE,
-                                                            avifROStreamCurrent(&s) + VISUALSAMPLEENTRY_SIZE,
-                                                            sampleEntryBytes - VISUALSAMPLEENTRY_SIZE,
+                                                            propOffset,
+                                                            propData.data,
+                                                            propData.size,
                                                             /*isTrack=*/AVIF_TRUE,
                                                             diag));
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, sampleEntryBytes), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
     return AVIF_RESULT_OK;
 }
@@ -3882,27 +3917,27 @@ static avifResult avifParseSampleTableBox(avifTrack * track, uint64_t rawOffset,
         avifBoxHeader header;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &header), AVIF_RESULT_BMFF_PARSE_FAILED);
 
-        if (!memcmp(header.type, "stco", 4)) {
-            AVIF_CHECKRES(avifParseChunkOffsetBox(track->sampleTable, AVIF_FALSE, avifROStreamCurrent(&s), header.size, diag));
-        } else if (!memcmp(header.type, "co64", 4)) {
-            AVIF_CHECKRES(avifParseChunkOffsetBox(track->sampleTable, AVIF_TRUE, avifROStreamCurrent(&s), header.size, diag));
-        } else if (!memcmp(header.type, "stsc", 4)) {
-            AVIF_CHECKRES(avifParseSampleToChunkBox(track->sampleTable, avifROStreamCurrent(&s), header.size, diag));
-        } else if (!memcmp(header.type, "stsz", 4)) {
-            AVIF_CHECKRES(avifParseSampleSizeBox(track->sampleTable, avifROStreamCurrent(&s), header.size, diag));
-        } else if (!memcmp(header.type, "stss", 4)) {
-            AVIF_CHECKRES(avifParseSyncSampleBox(track->sampleTable, avifROStreamCurrent(&s), header.size, diag));
-        } else if (!memcmp(header.type, "stts", 4)) {
-            AVIF_CHECKRES(avifParseTimeToSampleBox(track->sampleTable, avifROStreamCurrent(&s), header.size, diag));
-        } else if (!memcmp(header.type, "stsd", 4)) {
-            AVIF_CHECKRES(avifParseSampleDescriptionBox(track->sampleTable,
-                                                        rawOffset + avifROStreamOffset(&s),
-                                                        avifROStreamCurrent(&s),
-                                                        header.size,
-                                                        diag));
-        }
+        uint64_t boxOffset;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &boxOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        avifROData boxData;
+        avifROStream boxStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &boxData, &boxStream, header.size, s.diagContext), AVIF_RESULT_BMFF_PARSE_FAILED);
 
-        AVIF_CHECKERR(avifROStreamSkip(&s, header.size), AVIF_RESULT_BMFF_PARSE_FAILED);
+        if (!memcmp(header.type, "stco", 4)) {
+            AVIF_CHECKRES(avifParseChunkOffsetBox(track->sampleTable, AVIF_FALSE, boxData.data, boxData.size, diag));
+        } else if (!memcmp(header.type, "co64", 4)) {
+            AVIF_CHECKRES(avifParseChunkOffsetBox(track->sampleTable, AVIF_TRUE, boxData.data, boxData.size, diag));
+        } else if (!memcmp(header.type, "stsc", 4)) {
+            AVIF_CHECKRES(avifParseSampleToChunkBox(track->sampleTable, boxData.data, boxData.size, diag));
+        } else if (!memcmp(header.type, "stsz", 4)) {
+            AVIF_CHECKRES(avifParseSampleSizeBox(track->sampleTable, boxData.data, boxData.size, diag));
+        } else if (!memcmp(header.type, "stss", 4)) {
+            AVIF_CHECKRES(avifParseSyncSampleBox(track->sampleTable, boxData.data, boxData.size, diag));
+        } else if (!memcmp(header.type, "stts", 4)) {
+            AVIF_CHECKRES(avifParseTimeToSampleBox(track->sampleTable, boxData.data, boxData.size, diag));
+        } else if (!memcmp(header.type, "stsd", 4)) {
+            AVIF_CHECKRES(avifParseSampleDescriptionBox(track->sampleTable, boxOffset, boxData.data, boxData.size, diag));
+        }
     }
     return AVIF_RESULT_OK;
 }
@@ -3915,11 +3950,15 @@ static avifResult avifParseMediaInformationBox(avifTrack * track, uint64_t rawOf
         avifBoxHeader header;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &header), AVIF_RESULT_BMFF_PARSE_FAILED);
 
-        if (!memcmp(header.type, "stbl", 4)) {
-            AVIF_CHECKRES(avifParseSampleTableBox(track, rawOffset + avifROStreamOffset(&s), avifROStreamCurrent(&s), header.size, diag));
-        }
+        uint64_t boxOffset;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &boxOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        avifROData boxData;
+        avifROStream boxStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &boxData, &boxStream, header.size, s.diagContext), AVIF_RESULT_BMFF_PARSE_FAILED);
 
-        AVIF_CHECKERR(avifROStreamSkip(&s, header.size), AVIF_RESULT_BMFF_PARSE_FAILED);
+        if (!memcmp(header.type, "stbl", 4)) {
+            AVIF_CHECKRES(avifParseSampleTableBox(track, boxOffset, boxData.data, boxData.size, diag));
+        }
     }
     return AVIF_RESULT_OK;
 }
@@ -3932,17 +3971,19 @@ static avifResult avifParseMediaBox(avifTrack * track, uint64_t rawOffset, const
         avifBoxHeader header;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &header), AVIF_RESULT_BMFF_PARSE_FAILED);
 
-        if (!memcmp(header.type, "mdhd", 4)) {
-            AVIF_CHECKERR(avifParseMediaHeaderBox(track, avifROStreamCurrent(&s), header.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
-        } else if (!memcmp(header.type, "minf", 4)) {
-            AVIF_CHECKRES(
-                avifParseMediaInformationBox(track, rawOffset + avifROStreamOffset(&s), avifROStreamCurrent(&s), header.size, diag));
-        } else if (!memcmp(header.type, "hdlr", 4)) {
-            AVIF_CHECKERR(avifParseHandlerBox(avifROStreamCurrent(&s), header.size, track->handlerType, diag),
-                          AVIF_RESULT_BMFF_PARSE_FAILED);
-        }
+        uint64_t boxOffset;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &boxOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        avifROData boxData;
+        avifROStream boxStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &boxData, &boxStream, header.size, s.diagContext), AVIF_RESULT_BMFF_PARSE_FAILED);
 
-        AVIF_CHECKERR(avifROStreamSkip(&s, header.size), AVIF_RESULT_BMFF_PARSE_FAILED);
+        if (!memcmp(header.type, "mdhd", 4)) {
+            AVIF_CHECKERR(avifParseMediaHeaderBox(track, boxData.data, boxData.size, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+        } else if (!memcmp(header.type, "minf", 4)) {
+            AVIF_CHECKRES(avifParseMediaInformationBox(track, boxOffset, boxData.data, boxData.size, diag));
+        } else if (!memcmp(header.type, "hdlr", 4)) {
+            AVIF_CHECKERR(avifParseHandlerBox(boxData.data, boxData.size, track->handlerType, diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+        }
     }
     return AVIF_RESULT_OK;
 }
@@ -4030,15 +4071,18 @@ static avifBool avifParseEditBox(avifTrack * track, const uint8_t * raw, size_t 
         avifBoxHeader header;
         AVIF_CHECK(avifROStreamReadBoxHeader(&s, &header));
 
+        avifROData boxData;
+        avifROStream boxStream;
+        AVIF_CHECK(avifROStreamReadSubstream(&s, &boxData, &boxStream, header.size, s.diagContext));
+
         if (!memcmp(header.type, "elst", 4)) {
             if (elstBoxSeen) {
                 avifDiagnosticsPrintf(diag, "More than one [elst] Box was found.");
                 return AVIF_FALSE;
             }
-            AVIF_CHECK(avifParseEditListBox(track, avifROStreamCurrent(&s), header.size, diag));
+            AVIF_CHECK(avifParseEditListBox(track, boxData.data, boxData.size, diag));
             elstBoxSeen = AVIF_TRUE;
         }
-        AVIF_CHECK(avifROStreamSkip(&s, header.size));
     }
     if (!elstBoxSeen) {
         avifDiagnosticsPrintf(diag, "Box[edts] contains no [elst] Box.");
@@ -4060,30 +4104,33 @@ static avifResult avifParseTrackBox(avifDecoderData * data, uint64_t rawOffset, 
         avifBoxHeader header;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &header), AVIF_RESULT_BMFF_PARSE_FAILED);
 
+        uint64_t boxOffset;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &boxOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        avifROData boxData;
+        avifROStream boxStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &boxData, &boxStream, header.size, s.diagContext), AVIF_RESULT_BMFF_PARSE_FAILED);
+
         if (!memcmp(header.type, "tkhd", 4)) {
             if (tkhdSeen) {
                 avifDiagnosticsPrintf(data->diag, "Box[trak] contains a duplicate unique box of type 'tkhd'");
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            AVIF_CHECKERR(avifParseTrackHeaderBox(track, avifROStreamCurrent(&s), header.size, data->diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseTrackHeaderBox(track, boxData.data, boxData.size, data->diag), AVIF_RESULT_BMFF_PARSE_FAILED);
             tkhdSeen = AVIF_TRUE;
         } else if (!memcmp(header.type, "meta", 4)) {
-            AVIF_CHECKRES(
-                avifParseMetaBox(track->meta, rawOffset + avifROStreamOffset(&s), avifROStreamCurrent(&s), header.size, data->diag));
+            AVIF_CHECKRES(avifParseMetaBox(track->meta, boxOffset, boxData.data, boxData.size, data->diag));
         } else if (!memcmp(header.type, "mdia", 4)) {
-            AVIF_CHECKRES(avifParseMediaBox(track, rawOffset + avifROStreamOffset(&s), avifROStreamCurrent(&s), header.size, data->diag));
+            AVIF_CHECKRES(avifParseMediaBox(track, boxOffset, boxData.data, boxData.size, data->diag));
         } else if (!memcmp(header.type, "tref", 4)) {
-            AVIF_CHECKRES(avifTrackReferenceBox(track, avifROStreamCurrent(&s), header.size, data->diag));
+            AVIF_CHECKRES(avifTrackReferenceBox(track, boxData.data, boxData.size, data->diag));
         } else if (!memcmp(header.type, "edts", 4)) {
             if (edtsBoxSeen) {
                 avifDiagnosticsPrintf(data->diag, "Box[trak] contains a duplicate unique box of type 'edts'");
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
-            AVIF_CHECKERR(avifParseEditBox(track, avifROStreamCurrent(&s), header.size, data->diag), AVIF_RESULT_BMFF_PARSE_FAILED);
+            AVIF_CHECKERR(avifParseEditBox(track, boxData.data, boxData.size, data->diag), AVIF_RESULT_BMFF_PARSE_FAILED);
             edtsBoxSeen = AVIF_TRUE;
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, header.size), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
     if (!tkhdSeen) {
         avifDiagnosticsPrintf(data->diag, "Box[trak] does not contain a mandatory [tkhd] box");
@@ -4141,8 +4188,14 @@ static avifResult avifParseMovieBox(avifDecoderData * data,
         avifBoxHeader header;
         AVIF_CHECKERR(avifROStreamReadBoxHeader(&s, &header), AVIF_RESULT_BMFF_PARSE_FAILED);
 
+        uint64_t boxOffset;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &boxOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        avifROData boxData;
+        avifROStream boxStream;
+        AVIF_CHECKERR(avifROStreamReadSubstream(&s, &boxData, &boxStream, header.size, s.diagContext), AVIF_RESULT_BMFF_PARSE_FAILED);
+
         if (!memcmp(header.type, "trak", 4)) {
-            AVIF_CHECKRES(avifParseTrackBox(data, rawOffset + avifROStreamOffset(&s), avifROStreamCurrent(&s), header.size));
+            AVIF_CHECKRES(avifParseTrackBox(data, boxOffset, boxData.data, boxData.size));
             hasTrak = AVIF_TRUE;
 
             const avifTrack * track = &data->tracks.track[data->tracks.count - 1];
@@ -4162,8 +4215,6 @@ static avifResult avifParseMovieBox(avifDecoderData * data,
                 }
             }
         }
-
-        AVIF_CHECKERR(avifROStreamSkip(&s, header.size), AVIF_RESULT_BMFF_PARSE_FAILED);
     }
     if (!hasTrak) {
         avifDiagnosticsPrintf(data->diag, "moov box does not contain any tracks");
@@ -4620,8 +4671,8 @@ static avifResult avifParseMinimizedImageBox(avifDecoderData * data,
         avifProperty * colrPropICC = avifMetaCreateProperty(meta, "colr");
         AVIF_CHECKERR(colrPropICC, AVIF_RESULT_OUT_OF_MEMORY);
         colrPropICC->u.colr.hasICC = AVIF_TRUE; // colour_type "rICC" or "prof"
-        colrPropICC->u.colr.iccOffset = rawOffset + avifROStreamOffset(&s);
-        colrPropICC->u.colr.iccSize = (size_t)iccDataSize;
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &colrPropICC->u.colr.iccOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
+        AVIF_CHECKERR(avifCheckedU64ToSize(iccDataSize, &colrPropICC->u.colr.iccSize), AVIF_RESULT_BMFF_PARSE_FAILED);
         AVIF_CHECKERR(avifROStreamSkip(&s, colrPropICC->u.colr.iccSize), AVIF_RESULT_BMFF_PARSE_FAILED);
         AVIF_CHECKERR(avifDecoderItemAddProperty(colorItem, colrPropICC), AVIF_RESULT_OUT_OF_MEMORY);
     } else {
@@ -4778,7 +4829,7 @@ static avifResult avifParseMinimizedImageBox(avifDecoderData * data,
         avifProperty * tmapColrPropICC = avifMetaCreateProperty(meta, "colr");
         AVIF_CHECKERR(tmapColrPropICC, AVIF_RESULT_OUT_OF_MEMORY);
         tmapColrPropICC->u.colr.hasICC = AVIF_TRUE; // colour_type "rICC" or "prof"
-        tmapColrPropICC->u.colr.iccOffset = rawOffset + avifROStreamOffset(&s);
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &tmapColrPropICC->u.colr.iccOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
         tmapColrPropICC->u.colr.iccSize = tmapIccDataSize;
         AVIF_CHECKERR(avifROStreamSkip(&s, tmapColrPropICC->u.colr.iccSize), AVIF_RESULT_BMFF_PARSE_FAILED);
         AVIF_CHECKERR(avifDecoderItemAddProperty(tmapItem, tmapColrPropICC), AVIF_RESULT_OUT_OF_MEMORY);
@@ -4831,7 +4882,7 @@ static avifResult avifParseMinimizedImageBox(avifDecoderData * data,
 
     if (gainmapMetadataSize != 0) {
         // Prepend the version field to the GainMapMetadata to form the ToneMapImage syntax.
-        tmapItem->size = gainmapMetadataSize + 1;
+        AVIF_CHECKERR(avifSafeAddSize(gainmapMetadataSize, 1, &tmapItem->size), AVIF_RESULT_BMFF_PARSE_FAILED);
         AVIF_CHECKRES(avifRWDataRealloc(&tmapItem->mergedExtents, tmapItem->size));
         tmapItem->ownsMergedExtents = AVIF_TRUE;
         tmapItem->mergedExtents.data[0] = 0; // unsigned int(8) version = 0;
@@ -4841,7 +4892,7 @@ static avifResult avifParseMinimizedImageBox(avifDecoderData * data,
     if (hasAlpha) {
         avifExtent * alphaExtent = (avifExtent *)avifArrayPush(&alphaItem->extents);
         AVIF_CHECKERR(alphaExtent, AVIF_RESULT_OUT_OF_MEMORY);
-        alphaExtent->offset = rawOffset + avifROStreamOffset(&s);
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &alphaExtent->offset), AVIF_RESULT_BMFF_PARSE_FAILED);
         alphaExtent->size = alphaItemDataSize;
         AVIF_CHECKERR(avifROStreamSkip(&s, alphaExtent->size), AVIF_RESULT_BMFF_PARSE_FAILED);
         alphaItem->size = alphaExtent->size;
@@ -4850,7 +4901,7 @@ static avifResult avifParseMinimizedImageBox(avifDecoderData * data,
     if (gainmapItemDataSize != 0) {
         avifExtent * gainmapExtent = (avifExtent *)avifArrayPush(&gainmapItem->extents);
         AVIF_CHECKERR(gainmapExtent, AVIF_RESULT_OUT_OF_MEMORY);
-        gainmapExtent->offset = rawOffset + avifROStreamOffset(&s);
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &gainmapExtent->offset), AVIF_RESULT_BMFF_PARSE_FAILED);
         gainmapExtent->size = gainmapItemDataSize;
         AVIF_CHECKERR(avifROStreamSkip(&s, gainmapExtent->size), AVIF_RESULT_BMFF_PARSE_FAILED);
         gainmapItem->size = gainmapExtent->size;
@@ -4858,7 +4909,7 @@ static avifResult avifParseMinimizedImageBox(avifDecoderData * data,
 
     avifExtent * colorExtent = (avifExtent *)avifArrayPush(&colorItem->extents);
     AVIF_CHECKERR(colorExtent, AVIF_RESULT_OUT_OF_MEMORY);
-    colorExtent->offset = rawOffset + avifROStreamOffset(&s);
+    AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &colorExtent->offset), AVIF_RESULT_BMFF_PARSE_FAILED);
     colorExtent->size = mainItemDataSize;
     AVIF_CHECKERR(avifROStreamSkip(&s, colorExtent->size), AVIF_RESULT_BMFF_PARSE_FAILED);
     colorItem->size = colorExtent->size;
@@ -4871,7 +4922,7 @@ static avifResult avifParseMinimizedImageBox(avifDecoderData * data,
 
         avifExtent * exifExtent = (avifExtent *)avifArrayPush(&exifItem->extents);
         AVIF_CHECKERR(exifExtent, AVIF_RESULT_OUT_OF_MEMORY);
-        exifExtent->offset = rawOffset + avifROStreamOffset(&s);
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &exifExtent->offset), AVIF_RESULT_BMFF_PARSE_FAILED);
         exifExtent->size = exifDataSize; // Does not include unsigned int(32) exif_tiff_header_offset;
         AVIF_CHECKERR(avifROStreamSkip(&s, exifExtent->size), AVIF_RESULT_BMFF_PARSE_FAILED);
         exifItem->size = exifExtent->size;
@@ -4886,7 +4937,7 @@ static avifResult avifParseMinimizedImageBox(avifDecoderData * data,
 
         avifExtent * xmpExtent = (avifExtent *)avifArrayPush(&xmpItem->extents);
         AVIF_CHECKERR(xmpExtent, AVIF_RESULT_OUT_OF_MEMORY);
-        xmpExtent->offset = rawOffset + avifROStreamOffset(&s);
+        AVIF_CHECKERR(avifSafeAddU64(rawOffset, avifROStreamOffset(&s), &xmpExtent->offset), AVIF_RESULT_BMFF_PARSE_FAILED);
         xmpExtent->size = xmpDataSize;
         AVIF_CHECKERR(avifROStreamSkip(&s, xmpExtent->size), AVIF_RESULT_BMFF_PARSE_FAILED);
         xmpItem->size = xmpExtent->size;
@@ -4959,7 +5010,7 @@ static avifResult avifParse(avifDecoder * decoder)
         BEGIN_STREAM(headerStream, headerContents.data, headerContents.size, &decoder->diag, "File-level box header");
         avifBoxHeader header;
         AVIF_CHECKERR(avifROStreamReadBoxHeaderPartial(&headerStream, &header, /*topLevel=*/AVIF_TRUE), AVIF_RESULT_BMFF_PARSE_FAILED);
-        parseOffset += avifROStreamOffset(&headerStream);
+        AVIF_CHECKERR(avifSafeAddU64(parseOffset, avifROStreamOffset(&headerStream), &parseOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
         AVIF_ASSERT_OR_RETURN(decoder->io->sizeHint == 0 || parseOffset <= decoder->io->sizeHint);
 
         // Try to get the remainder of the box, if necessary
@@ -5021,10 +5072,8 @@ static avifResult avifParse(avifDecoder * decoder)
             // An unknown top level box with size 0 was found. If we reach here it means we haven't completed parsing successfully
             // since there are no further boxes left.
             return AVIF_RESULT_BMFF_PARSE_FAILED;
-        } else if (header.size > (UINT64_MAX - parseOffset)) {
-            return AVIF_RESULT_BMFF_PARSE_FAILED;
         }
-        parseOffset += header.size;
+        AVIF_CHECKERR(avifSafeAddU64(parseOffset, header.size, &parseOffset), AVIF_RESULT_BMFF_PARSE_FAILED);
 
         if (isFtyp) {
             AVIF_CHECKERR(!ftypSeen, AVIF_RESULT_BMFF_PARSE_FAILED);
@@ -5167,11 +5216,13 @@ avifBool avifPeekCompatibleFileType(const avifROData * input)
         // FileTypebox (so not AVIF), or it is invalid.
         return AVIF_FALSE;
     }
-    AVIF_CHECK(avifROStreamHasBytesLeft(&s, header.size));
+    avifROData ftypData;
+    avifROStream ftypStream;
+    AVIF_CHECK(avifROStreamReadSubstream(&s, &ftypData, &ftypStream, header.size, NULL));
 
     avifFileType ftyp;
     memset(&ftyp, 0, sizeof(avifFileType));
-    avifBool parsed = avifParseFileTypeBox(&ftyp, avifROStreamCurrent(&s), header.size, NULL);
+    avifBool parsed = avifParseFileTypeBox(&ftyp, ftypData.data, ftypData.size, NULL);
     if (!parsed) {
         return AVIF_FALSE;
     }
@@ -5260,8 +5311,12 @@ avifResult avifDecoderSetIOFile(avifDecoder * decoder, const char * filename)
 // 0-byte extents are ignored/overwritten during the merge, as they are the signal from helper
 // functions that no extent was necessary for this given sample. If both provided extents are
 // >0 bytes, this will set dst to be an extent that bounds both supplied extents.
-static avifResult avifExtentMerge(avifExtent * dst, const avifExtent * src)
+avifResult avifExtentMerge(avifExtent * dst, const avifExtent * src)
 {
+    uint64_t maxExtent2 = 0;
+    if (src->size) {
+        AVIF_CHECKERR(avifSafeAddU64(src->offset, src->size, &maxExtent2), AVIF_RESULT_BMFF_PARSE_FAILED);
+    }
     if (!dst->size) {
         *dst = *src;
         return AVIF_RESULT_OK;
@@ -5271,17 +5326,15 @@ static avifResult avifExtentMerge(avifExtent * dst, const avifExtent * src)
     }
 
     const uint64_t minExtent1 = dst->offset;
-    const uint64_t maxExtent1 = dst->offset + dst->size;
+    uint64_t maxExtent1;
+    AVIF_CHECKERR(avifSafeAddU64(dst->offset, dst->size, &maxExtent1), AVIF_RESULT_BMFF_PARSE_FAILED);
     const uint64_t minExtent2 = src->offset;
-    const uint64_t maxExtent2 = src->offset + src->size;
-    dst->offset = AVIF_MIN(minExtent1, minExtent2);
-    const uint64_t extentLength = AVIF_MAX(maxExtent1, maxExtent2) - dst->offset;
-#if UINT64_MAX > SIZE_MAX
-    if (extentLength > SIZE_MAX) {
-        return AVIF_RESULT_BMFF_PARSE_FAILED;
-    }
-#endif
-    dst->size = (size_t)extentLength;
+    const uint64_t mergedOffset = AVIF_MIN(minExtent1, minExtent2);
+    const uint64_t extentLength = AVIF_MAX(maxExtent1, maxExtent2) - mergedOffset;
+    size_t mergedSize;
+    AVIF_CHECKERR(avifCheckedU64ToSize(extentLength, &mergedSize), AVIF_RESULT_BMFF_PARSE_FAILED);
+    dst->offset = mergedOffset;
+    dst->size = mergedSize;
     return AVIF_RESULT_OK;
 }
 
@@ -5321,10 +5374,6 @@ avifResult avifDecoderNthImageMaxExtent(const avifDecoder * decoder, uint32_t fr
                 sampleExtent.size = sample->size;
             }
 
-            if (sampleExtent.size > UINT64_MAX - sampleExtent.offset) {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-
             avifResult extentMergeResult = avifExtentMerge(outExtent, &sampleExtent);
             if (extentMergeResult != AVIF_RESULT_OK) {
                 return extentMergeResult;
@@ -5350,12 +5399,8 @@ static avifResult avifDecoderPrepareSample(avifDecoder * decoder, avifDecodeSamp
             avifDecoderItem * item;
             AVIF_CHECKRES(avifMetaFindOrCreateItem(decoder->data->meta, sample->itemID, &item));
             avifROData itemContents;
-#if UINT64_MAX > SIZE_MAX
-            if (sample->offset > SIZE_MAX) {
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-#endif
-            size_t offset = (size_t)sample->offset;
+            size_t offset;
+            AVIF_CHECKERR(avifCheckedU64ToSize(sample->offset, &offset), AVIF_RESULT_BMFF_PARSE_FAILED);
             avifResult readResult = avifDecoderItemRead(item, decoder->io, &itemContents, offset, bytesToRead, &decoder->diag);
             if (readResult != AVIF_RESULT_OK) {
                 return readResult;
@@ -5643,7 +5688,7 @@ static avifResult avifMetaFindAlphaItem(avifMeta * meta,
         return AVIF_RESULT_OK;
     }
     // Keep the same 'dimg' order as it defines where each tile is located in the reconstructed image.
-    uint32_t * dimgIdxToAlphaItemIdx = (uint32_t *)avifAlloc(tileCount * sizeof(uint32_t));
+    uint32_t * dimgIdxToAlphaItemIdx = (uint32_t *)avifAllocArray(tileCount, sizeof(uint32_t));
     AVIF_CHECKERR(dimgIdxToAlphaItemIdx != NULL, AVIF_RESULT_OUT_OF_MEMORY);
     const uint32_t itemIndexNotSet = UINT32_MAX;
     for (uint32_t dimgIdx = 0; dimgIdx < tileCount; ++dimgIdx) {
@@ -6143,7 +6188,7 @@ static avifResult avifDecoderGenerateImageTiles(avifDecoder * decoder, avifTileI
     if ((info->grid.rows > 0) && (info->grid.columns > 0)) {
         // The number of tiles was verified in avifDecoderItemReadAndParse().
         const uint32_t numTiles = info->grid.rows * info->grid.columns;
-        uint32_t * dimgIdxToItemIdx = (uint32_t *)avifAlloc(numTiles * sizeof(uint32_t));
+        uint32_t * dimgIdxToItemIdx = (uint32_t *)avifAllocArray(numTiles, sizeof(uint32_t));
         AVIF_CHECKERR(dimgIdxToItemIdx != NULL, AVIF_RESULT_OUT_OF_MEMORY);
         avifResult result = avifFillDimgIdxToItemIdxArray(dimgIdxToItemIdx, numTiles, item);
         if (result == AVIF_RESULT_OK) {
