@@ -1705,12 +1705,14 @@ avifResult avifImageYUVToRGB(const avifImage * image, avifRGBImage * rgb)
     uint32_t rowsPerJob = image->height / jobs;
     if (rowsPerJob % 2) {
         ++rowsPerJob;
-        jobs = (image->height + rowsPerJob - 1) / rowsPerJob; // ceil
+        // Avoid uint32_t overflow in (image->height + rowsPerJob - 1) when image->height is near UINT32_MAX.
+        // image->height >= 2 * jobs >= 4 is guaranteed above.
+        jobs = 1 + (image->height - 1) / rowsPerJob; // ceil
     }
     const uint32_t rowsForLastJob = image->height - rowsPerJob * (jobs - 1);
-    uint32_t startRow = 0;
     uint32_t i;
-    for (i = 0; i < jobs; ++i, startRow += rowsPerJob) {
+    for (i = 0; i < jobs; ++i) {
+        const uint32_t startRow = i * rowsPerJob;
         YUVToRGBThreadData * tdata = &threadData[i];
         const avifCropRect rect = { .x = 0, .y = startRow, .width = image->width, .height = (i == jobs - 1) ? rowsForLastJob : rowsPerJob };
         if (avifImageSetViewRect(&tdata->image, image, &rect) != AVIF_RESULT_OK) {

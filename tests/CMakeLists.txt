@@ -45,6 +45,15 @@ foreach(AVIFYUV_MODE limited rgb) # Modes drift and premultiply take more than 2
     set_tests_properties(avifyuv_${AVIFYUV_MODE} PROPERTIES COST 0)
 endforeach()
 
+add_executable(avifreformattest avifreformattest.c)
+if(AVIF_CODEC_LIBGAV1_ENABLED OR AVIF_LIBYUV_ENABLED)
+    set_target_properties(avifreformattest PROPERTIES LINKER_LANGUAGE "CXX")
+endif()
+target_link_libraries(avifreformattest avif avif_enable_warnings)
+add_test(NAME avifreformattest COMMAND avifreformattest)
+set_tests_properties(avifreformattest PROPERTIES COST 0)
+register_test_for_coverage(avifreformattest)
+
 if(AVIF_FUZZTEST OR AVIF_GTEST OR AVIF_BUILD_APPS)
     add_library(aviftest_helpers OBJECT gtest/aviftest_helpers.cc)
     target_link_libraries(aviftest_helpers PUBLIC avif_apps_internal avif_internal)
