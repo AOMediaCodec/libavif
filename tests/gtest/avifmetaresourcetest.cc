@@ -107,8 +107,9 @@ void Inject(const Bytes& new_ipco_boxes, const Bytes& new_ipma_entries,
   ASSERT_EQ((*file)[iloc + 13], 0x00);
   ASSERT_EQ(ReadBE32(*file, iloc + 14) >> 16, 1u);
   const size_t extent_offset_pos = iloc + 8 + 4 + 2 + 2 + 2 + 2 + 2;
-  const uint32_t growth =
-      static_cast<uint32_t>(new_ipco_boxes.size() + new_ipma_entries.size());
+  const uint32_t ipco_growth = static_cast<uint32_t>(new_ipco_boxes.size());
+  const uint32_t ipma_growth = static_cast<uint32_t>(new_ipma_entries.size());
+  const uint32_t growth = ipco_growth + ipma_growth;
 
   Bytes out(file->begin(), file->begin() + ipco_end);
   out.insert(out.end(), new_ipco_boxes.begin(), new_ipco_boxes.end());
@@ -117,9 +118,9 @@ void Inject(const Bytes& new_ipco_boxes, const Bytes& new_ipma_entries,
   out.insert(out.end(), file->begin() + ipma_end, file->end());
   WriteBE32(&out, meta, ReadBE32(out, meta) + growth);
   WriteBE32(&out, iprp, ReadBE32(out, iprp) + growth);
-  WriteBE32(&out, ipco, ReadBE32(out, ipco) + new_ipco_boxes.size());
+  WriteBE32(&out, ipco, ReadBE32(out, ipco) + ipco_growth);
   const size_t new_ipma = ipma + new_ipco_boxes.size();
-  WriteBE32(&out, new_ipma, ReadBE32(out, new_ipma) + new_ipma_entries.size());
+  WriteBE32(&out, new_ipma, ReadBE32(out, new_ipma) + ipma_growth);
   WriteBE32(&out, new_ipma + 12, 1 + num_ipma_entries);
   WriteBE32(&out, extent_offset_pos, ReadBE32(out, extent_offset_pos) + growth);
   *file = out;
@@ -173,6 +174,9 @@ TEST(MetaResourceTest, InjectionKeepsFileValid) {
   ASSERT_EQ(result, AVIF_RESULT_OK);
   EXPECT_EQ(decoder->image->numProperties,
             0u);  // Item 2 is not the primary item.
+  if (!testutil::Av1DecoderAvailable()) {
+    GTEST_SKIP() << "AV1 Codec unavailable, skip the rest of the test.";
+  }
   ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
 }
 
@@ -218,6 +222,9 @@ TEST(MetaResourceTest, RepeatedAssociationOfOpaquePropertyIsExposedOnce) {
   ASSERT_EQ(result, AVIF_RESULT_OK) << decoder->diag.error;
   ASSERT_EQ(decoder->image->numProperties, 1u);
   EXPECT_EQ(decoder->image->properties[0].boxPayload.size, size_t{1000});
+  if (!testutil::Av1DecoderAvailable()) {
+    GTEST_SKIP() << "AV1 Codec unavailable, skip the rest of the test.";
+  }
   ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
 }
 
@@ -243,7 +250,9 @@ TEST(MetaResourceTest, LargeOpaquePropertyAssociatedWithManyItems) {
   avifResult result;
   DecoderPtr decoder = ParseBytes(file, &result);
   ASSERT_EQ(result, AVIF_RESULT_OK);
-  ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+  if (testutil::Av1DecoderAvailable()) {
+    ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+  }
 #if defined(__linux__)
   getrusage(RUSAGE_SELF, &after);
   // ru_maxrss is in kilobytes. Without the fix the peak grows by about 1 GB.
@@ -251,7 +260,7 @@ TEST(MetaResourceTest, LargeOpaquePropertyAssociatedWithManyItems) {
 #endif
 }
 
-// Parsing 60000 items must take a fraction of a second. It took tens of
+// Parsing 60000 items takes a fraction of a second. It took several
 // seconds when avifMetaFindOrCreateItem() scanned all items linearly.
 TEST(MetaResourceTest, ManyItems) {
   Bytes file = ReadBase();
@@ -278,6 +287,9 @@ TEST(MetaResourceTest, ManyItems) {
   // fast for adversarial item IDs uses a ratio within the same process
   // (see ManyItemsWithAdversarialIds below).
   EXPECT_LT(seconds, 30.0);
+  if (!testutil::Av1DecoderAvailable()) {
+    GTEST_SKIP() << "AV1 Codec unavailable, skip the rest of the test.";
+  }
   ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
 }
 
