@@ -7,6 +7,7 @@
 #include <jni.h>
 
 #include <algorithm>
+#include <cassert>
 #include <cstdio>
 #include <memory>
 #include <new>
@@ -48,6 +49,36 @@ struct AvifDecoderWrapper {
 
   avifDecoder* decoder = nullptr;
   avifCropRect crop;
+};
+
+// Unlocks AndroidBitmap pixels automatically on scope exit when locked.
+class BitmapLockGuard {
+ public:
+  BitmapLockGuard(JNIEnv* env, jobject bitmap) : env_(env), bitmap_(bitmap) {}
+  BitmapLockGuard(const BitmapLockGuard&) = delete;
+  BitmapLockGuard& operator=(const BitmapLockGuard&) = delete;
+
+  ~BitmapLockGuard() {
+    if (locked_) {
+      const int res = AndroidBitmap_unlockPixels(env_, bitmap_);
+      assert(res == ANDROID_BITMAP_RESULT_SUCCESS);
+      (void)res;
+    }
+  }
+
+  bool Lock(void** pixels) {
+    if (AndroidBitmap_lockPixels(env_, bitmap_, pixels) !=
+        ANDROID_BITMAP_RESULT_SUCCESS) {
+      return false;
+    }
+    locked_ = true;
+    return true;
+  }
+
+ private:
+  JNIEnv* const env_;
+  const jobject bitmap_;
+  bool locked_ = false;
 };
 
 // Returns true when `encoded` is a direct ByteBuffer of at least `length`
@@ -148,12 +179,6 @@ avifResult AvifImageToBitmap(JNIEnv* const env,
     LOGE("Bitmap format (%d) is not supported.", bitmap_info.format);
     return AVIF_RESULT_NOT_IMPLEMENTED;
   }
-  void* bitmap_pixels = nullptr;
-  if (AndroidBitmap_lockPixels(env, bitmap, &bitmap_pixels) !=
-      ANDROID_BITMAP_RESULT_SUCCESS) {
-    LOGE("Failed to lock Bitmap.");
-    return AVIF_RESULT_UNKNOWN_ERROR;
-  }
   avifImage* image;
   std::unique_ptr<avifImage, decltype(&avifImageDestroy)> cropped_image(
       nullptr, avifImageDestroy);
@@ -214,14 +239,21 @@ avifResult AvifImageToBitmap(JNIEnv* const env,
   } else {
     rgb_image.depth = 8;
   }
-  rgb_image.pixels = static_cast<uint8_t*>(bitmap_pixels);
-  rgb_image.rowBytes = bitmap_info.stride;
   // Android always sees the Bitmaps as premultiplied with alpha when it renders
   // them:
   // https://developer.android.com/reference/android/graphics/Bitmap#setPremultiplied(boolean)
   rgb_image.alphaPremultiplied = AVIF_TRUE;
-  res = avifImageYUVToRGB(image, &rgb_image);
-  AndroidBitmap_unlockPixels(env, bitmap);
+  {
+    void* bitmap_pixels = nullptr;
+    BitmapLockGuard lock_guard(env, bitmap);
+    if (!lock_guard.Lock(&bitmap_pixels)) {
+      LOGE("Failed to lock Bitmap.");
+      return AVIF_RESULT_UNKNOWN_ERROR;
+    }
+    rgb_image.pixels = static_cast<uint8_t*>(bitmap_pixels);
+    rgb_image.rowBytes = bitmap_info.stride;
+    res = avifImageYUVToRGB(image, &rgb_image);
+  }
   if (res != AVIF_RESULT_OK) {
     LOGE("Failed to convert YUV Pixels to RGB. Status: %d", res);
     return res;
