@@ -141,5 +141,38 @@ TEST(ToFractionTest, BadValues) {
       avifDoubleToUnsignedFraction(((double)UINT32_MAX) + 1.0, &fraction));
 }
 
+AVIF_ARRAY_DECLARE(TestArray, uint32_t, elements);
+
+// A capacity of 0 is an invalid argument.
+TEST(ArrayTest, CreateWithZeroCapacity) {
+  TestArray array = {};
+  EXPECT_FALSE(avifArrayCreate(&array, sizeof(uint32_t), 0));
+  EXPECT_EQ(array.elements, nullptr);
+  EXPECT_EQ(array.count, 0u);
+  EXPECT_EQ(array.capacity, 0u);
+}
+
+// avifArrayPush() grows a full array by doubling its capacity. Make sure the
+// elements survive the reallocations and that the returned element always lies
+// within the allocation.
+TEST(ArrayTest, PushGrowsArray) {
+  TestArray array = {};
+  ASSERT_TRUE(avifArrayCreate(&array, sizeof(uint32_t), 1));
+
+  constexpr uint32_t kNumElements = 5;
+  for (uint32_t i = 0; i < kNumElements; ++i) {
+    uint32_t* const element = static_cast<uint32_t*>(avifArrayPush(&array));
+    ASSERT_NE(element, nullptr);
+    ASSERT_EQ(array.count, i + 1);
+    // The returned element must lie within the allocation.
+    ASSERT_GT(array.capacity, i);
+    *element = i;
+  }
+  for (uint32_t i = 0; i < kNumElements; ++i) {
+    EXPECT_EQ(array.elements[i], i);
+  }
+  avifArrayDestroy(&array);
+}
+
 }  // namespace
 }  // namespace avif
