@@ -375,6 +375,8 @@ typedef struct avifSampleTable
     avifSampleTableTimeToSampleArray timeToSamples;
     avifSyncSampleArray syncSamples;
     uint32_t allSamplesSize; // If this is non-zero, sampleSizes will be empty and all samples will be this size
+    uint32_t sampleCount;    // 'stsz' sample_count: the number of samples in the track. Same as sampleSizes.count
+                             // unless allSamplesSize is non-zero, in which case sampleSizes is empty.
 } avifSampleTable;
 
 static void avifSampleTableDestroy(avifSampleTable * sampleTable);
@@ -641,6 +643,10 @@ static avifResult avifCodecDecodeInputFillFromSampleTable(avifCodecDecodeInput *
                 }
                 avifSampleTableSampleSize * sampleSizePtr = &sampleTable->sampleSizes.sampleSize[sampleSizeIndex];
                 sampleSize = sampleSizePtr->size;
+            } else if (sampleSizeIndex >= sampleTable->sampleCount) {
+                // The chunks hold more samples than the SampleSizeBox declares.
+                avifDiagnosticsPrintf(diag, "Truncated sample table");
+                return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
 
             avifDecodeSample * sample = (avifDecodeSample *)avifArrayPush(&decodeInput->samples);
@@ -3765,6 +3771,7 @@ static avifResult avifParseSampleSizeBox(avifSampleTable * sampleTable, const ui
     uint32_t allSamplesSize, sampleCount;
     AVIF_CHECKERR(avifROStreamReadU32(&s, &allSamplesSize), AVIF_RESULT_BMFF_PARSE_FAILED); // unsigned int(32) sample_size;
     AVIF_CHECKERR(avifROStreamReadU32(&s, &sampleCount), AVIF_RESULT_BMFF_PARSE_FAILED);    // unsigned int(32) sample_count;
+    sampleTable->sampleCount = sampleCount;
 
     if (allSamplesSize > 0) {
         sampleTable->allSamplesSize = allSamplesSize;
