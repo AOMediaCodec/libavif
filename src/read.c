@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AUXTYPE_SIZE 64
@@ -244,6 +245,7 @@ typedef struct avifDecoderItem
     avifBool hasDimgFrom;          // whether there is a 'dimg' box with this item's id as 'from_item_ID',
                                    // even if reference_count is zero
     avifItemIDArray dimgInputs;    // if this item is derived, its input items in 'dimg' order
+    uint32_t lastDimgFromID;       // from_item_ID of the last 'dimg' box that listed this item, 0 if none
     // The 'thmb', 'auxl', 'cdsc' and 'prem' references from this item, in file order.
     avifItemReferenceArray references;
     avifBool hasUnsupportedEssentialProperty; // If true, this item cites a property flagged as 'essential' that libavif doesn't support (yet). Ignore the item, if so.
@@ -275,6 +277,11 @@ static avifBool avifIsDimgInput(const avifDecoderItem * derivedItem, uint32_t in
 // Records that inputItem is an input of derivedItem, at the end of its 'dimg' order.
 static avifResult avifAddDimgInput(avifDecoderItem * derivedItem, avifDecoderItem * inputItem)
 {
+    if (derivedItem->dimgInputs.id == NULL) {
+        // Most items are not derived. Allocating the array for every item made the linear searches
+        // over all items about twice as slow, so only derived items get one.
+        AVIF_CHECKERR(avifArrayCreate(&derivedItem->dimgInputs, sizeof(uint32_t), 1), AVIF_RESULT_OUT_OF_MEMORY);
+    }
     uint32_t * dimgInput = (uint32_t *)avifArrayPush(&derivedItem->dimgInputs);
     AVIF_CHECKERR(dimgInput != NULL, AVIF_RESULT_OUT_OF_MEMORY);
     *dimgInput = inputItem->id;
@@ -1020,15 +1027,6 @@ static avifResult avifMetaFindOrCreateItem(avifMeta * meta, uint32_t itemID, avi
         avifArrayPop(&meta->items);
         return AVIF_RESULT_OUT_OF_MEMORY;
     }
-    if (!avifArrayCreate(&(*item)->dimgInputs, sizeof(uint32_t), 1)) {
-        avifArrayDestroy(&(*item)->references);
-        avifArrayDestroy(&(*item)->extents);
-        avifPropertyArrayDestroy(&(*item)->properties);
-        avifFree(*item);
-        *item = NULL;
-        avifArrayPop(&meta->items);
-        return AVIF_RESULT_OUT_OF_MEMORY;
-    }
     (*item)->id = itemID;
     (*item)->meta = meta;
     return AVIF_RESULT_OK;
@@ -1334,6 +1332,8 @@ static uint8_t avifDecoderItemOperatingPoint(const avifDecoderItem * item)
     return 0; // default
 }
 
+static avifResult avifFillDimgIdxToItemIdxArray(uint32_t * dimgIdxToItemIdx, uint32_t numExpectedTiles, const avifDecoderItem * gridItem);
+
 static avifResult avifDecoderItemValidateProperties(const avifDecoderItem * item,
                                                     const char * configPropName,
                                                     avifDiagnostics * diag,
@@ -1346,12 +1346,13 @@ static avifResult avifDecoderItemValidateProperties(const avifDecoderItem * item
         return AVIF_RESULT_BMFF_PARSE_FAILED;
     }
 
-    if (!memcmp(item->type, "grid", 4)) {
-        for (uint32_t i = 0; i < item->meta->items.count; ++i) {
-            avifDecoderItem * tile = item->meta->items.item[i];
-            if (!avifIsDimgInput(item, tile->id, NULL)) {
-                continue;
-            }
+    if (!memcmp(item->type, "grid", 4) && (item->dimgInputs.count > 0)) {
+        const uint32_t numTiles = item->dimgInputs.count;
+        uint32_t * dimgIdxToItemIdx = (uint32_t *)avifAlloc(numTiles * sizeof(uint32_t));
+        AVIF_CHECKERR(dimgIdxToItemIdx != NULL, AVIF_RESULT_OUT_OF_MEMORY);
+        avifResult result = avifFillDimgIdxToItemIdxArray(dimgIdxToItemIdx, numTiles, item);
+        for (uint32_t dimgIdx = 0; (result == AVIF_RESULT_OK) && (dimgIdx < numTiles); ++dimgIdx) {
+            const avifDecoderItem * tile = item->meta->items.item[dimgIdxToItemIdx[dimgIdx]];
             // Tile item types were checked in avifDecoderGenerateImageTiles(), no need to do it here.
 
             // MIAF (ISO 23000-22:2019), Section 7.3.11.4.1:
@@ -1366,7 +1367,8 @@ static avifResult avifDecoderItemValidateProperties(const avifDecoderItem * item
                                       tile->id,
                                       (const char *)tile->type,
                                       configPropName);
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
+                result = AVIF_RESULT_BMFF_PARSE_FAILED;
+                break;
             }
             // configProp was copied from a tile item to the grid item. Comparing tileConfigProp with it
             // is equivalent to comparing tileConfigProp with the configPropName from the first tile.
@@ -1384,9 +1386,12 @@ static avifResult avifDecoderItemValidateProperties(const avifDecoderItem * item
                                       configPropName,
                                       tile->id,
                                       (const char *)tile->type);
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
+                result = AVIF_RESULT_BMFF_PARSE_FAILED;
+                break;
             }
         }
+        avifFree(dimgIdxToItemIdx);
+        AVIF_CHECKRES(result);
     }
 
     const avifProperty * pixiProp = avifPropertyArrayFind(&item->properties, "pixi");
@@ -1672,6 +1677,19 @@ static avifCodecType avifDecoderItemGetGridCodecType(const avifDecoderItem * gri
     return AVIF_CODEC_TYPE_UNKNOWN;
 }
 
+typedef struct avifItemIDToIndex
+{
+    uint32_t itemID;
+    uint32_t itemIdx;
+} avifItemIDToIndex;
+
+static int avifItemIDToIndexCompare(const void * a, const void * b)
+{
+    const uint32_t idA = ((const avifItemIDToIndex *)a)->itemID;
+    const uint32_t idB = ((const avifItemIDToIndex *)b)->itemID;
+    return (idA > idB) - (idA < idB);
+}
+
 // Fills the dimgIdxToItemIdx array with a mapping from each 0-based tile index in the 'dimg' reference
 // to its corresponding 0-based index in the avifMeta::items array.
 static avifResult avifFillDimgIdxToItemIdxArray(uint32_t * dimgIdxToItemIdx, uint32_t numExpectedTiles, const avifDecoderItem * gridItem)
@@ -1679,19 +1697,34 @@ static avifResult avifFillDimgIdxToItemIdxArray(uint32_t * dimgIdxToItemIdx, uin
     // The input items of a derived item are kept in 'dimg' order, so a cell index is a
     // position in that list.
     AVIF_CHECKERR(gridItem->dimgInputs.count == numExpectedTiles, AVIF_RESULT_INVALID_IMAGE_GRID);
-    for (uint32_t dimgIdx = 0; dimgIdx < numExpectedTiles; ++dimgIdx) {
-        const uint32_t inputItemID = gridItem->dimgInputs.id[dimgIdx];
-        uint32_t itemIdx = UINT32_MAX;
-        for (uint32_t i = 0; i < gridItem->meta->items.count; ++i) {
-            if (gridItem->meta->items.item[i]->id == inputItemID) {
-                itemIdx = i;
-                break;
-            }
-        }
-        AVIF_CHECKERR(itemIdx != UINT32_MAX, AVIF_RESULT_INVALID_IMAGE_GRID);
-        dimgIdxToItemIdx[dimgIdx] = itemIdx;
+    if (numExpectedTiles == 0) {
+        return AVIF_RESULT_OK;
     }
-    return AVIF_RESULT_OK;
+    // Item IDs are unique within a meta. Sort the items by ID once, so that each cell is looked up in
+    // O(log(items.count)) instead of scanning all items. A cell may repeat an input of another cell
+    // (the alpha grid generated for an alpha item shared by all color tiles does that).
+    const uint32_t itemCount = gridItem->meta->items.count;
+    AVIF_CHECKERR(itemCount > 0, AVIF_RESULT_INVALID_IMAGE_GRID);
+    avifItemIDToIndex * sortedItems = (avifItemIDToIndex *)avifAlloc(itemCount * sizeof(avifItemIDToIndex));
+    AVIF_CHECKERR(sortedItems != NULL, AVIF_RESULT_OUT_OF_MEMORY);
+    for (uint32_t i = 0; i < itemCount; ++i) {
+        sortedItems[i].itemID = gridItem->meta->items.item[i]->id;
+        sortedItems[i].itemIdx = i;
+    }
+    qsort(sortedItems, itemCount, sizeof(avifItemIDToIndex), avifItemIDToIndexCompare);
+    avifResult result = AVIF_RESULT_OK;
+    for (uint32_t dimgIdx = 0; dimgIdx < numExpectedTiles; ++dimgIdx) {
+        const avifItemIDToIndex key = { gridItem->dimgInputs.id[dimgIdx], 0 };
+        const avifItemIDToIndex * found =
+            (const avifItemIDToIndex *)bsearch(&key, sortedItems, itemCount, sizeof(avifItemIDToIndex), avifItemIDToIndexCompare);
+        if (found == NULL) {
+            result = AVIF_RESULT_INVALID_IMAGE_GRID;
+            break;
+        }
+        dimgIdxToItemIdx[dimgIdx] = found->itemIdx;
+    }
+    avifFree(sortedItems);
+    return result;
 }
 
 // Copies the codec type property (av1C or av2C) from the first grid tile to the grid item.
@@ -2546,13 +2579,8 @@ static avifResult avifDecoderItemReadAndParse(const avifDecoder * decoder,
                                                 decoder->imageDimensionLimit,
                                                 decoder->data->diag));
             // Validate that there are exactly the same number of dimg items to form the grid.
-            uint32_t dimgItemCount = 0;
-            for (uint32_t i = 0; i < item->meta->items.count; ++i) {
-                if (avifIsDimgInput(item, item->meta->items.item[i]->id, NULL)) {
-                    ++dimgItemCount;
-                }
-            }
-            AVIF_CHECKERR(dimgItemCount == grid->rows * grid->columns, AVIF_RESULT_INVALID_IMAGE_GRID);
+            // Each 'dimg' input is an item of this meta (see avifParseItemReferenceBox()) and occurs once.
+            AVIF_CHECKERR(item->dimgInputs.count == grid->rows * grid->columns, AVIF_RESULT_INVALID_IMAGE_GRID);
         } else {
             // item was generated for convenience and is not part of the bitstream.
             // grid information should already be set.
@@ -3503,7 +3531,10 @@ static avifResult avifParseItemReferenceBox(avifMeta * meta, const uint8_t * raw
                 // Section 8.11.12.1 of ISO/IEC 14496-12:
                 //   The items linked to are then represented by an array of to_item_IDs;
                 //   within a given array, a given value shall occur at most once.
-                AVIF_CHECKERR(!avifIsDimgInput(item, toID, NULL), AVIF_RESULT_INVALID_IMAGE_GRID);
+                // There is at most one 'dimg' box per from_item_ID (checked above), so a repeated value
+                // is an input that this box already listed.
+                AVIF_CHECKERR(dimgInput->lastDimgFromID != fromID, AVIF_RESULT_INVALID_IMAGE_GRID);
+                dimgInput->lastDimgFromID = fromID;
                 AVIF_CHECKRES(avifAddDimgInput(item, dimgInput));
             }
         }
