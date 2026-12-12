@@ -81,11 +81,67 @@ static inline void avifBreakOnError()
 #define AVIF_CONTENT_TYPE_XMP "application/rdf+xml"
 
 // ---------------------------------------------------------------------------
+// Checked integer arithmetic
+
+// Adds a and b into *out. Returns AVIF_FALSE on uint64_t overflow.
+AVIF_NODISCARD static inline avifBool avifSafeAddU64(uint64_t a, uint64_t b, uint64_t * out)
+{
+    if (b > UINT64_MAX - a) {
+        return AVIF_FALSE;
+    }
+    *out = a + b;
+    return AVIF_TRUE;
+}
+
+// Adds a and b into *out. Returns AVIF_FALSE on size_t overflow.
+AVIF_NODISCARD static inline avifBool avifSafeAddSize(size_t a, size_t b, size_t * out)
+{
+    if (b > SIZE_MAX - a) {
+        return AVIF_FALSE;
+    }
+    *out = a + b;
+    return AVIF_TRUE;
+}
+
+// Multiplies a and b into *out. Returns AVIF_FALSE on size_t overflow.
+AVIF_NODISCARD static inline avifBool avifSafeMulSize(size_t a, size_t b, size_t * out)
+{
+    if ((a != 0) && (b > SIZE_MAX / a)) {
+        return AVIF_FALSE;
+    }
+    *out = a * b;
+    return AVIF_TRUE;
+}
+
+// Converts a uint64_t value to size_t. Returns AVIF_FALSE if v does not fit in size_t.
+AVIF_NODISCARD static inline avifBool avifCheckedU64ToSize(uint64_t v, size_t * out)
+{
+#if UINT64_MAX > SIZE_MAX
+    if (v > SIZE_MAX) {
+        return AVIF_FALSE;
+    }
+#endif
+    *out = (size_t)v;
+    return AVIF_TRUE;
+}
+
+// ---------------------------------------------------------------------------
 // Memory management
 
 // Allocates count * size bytes and zero-initializes them. Returns NULL on memory
 // allocation failure, including the case when count * size overflows size_t.
 void * avifCalloc(size_t count, size_t size);
+
+// Allocates count * elemSize bytes using avifAlloc(). Returns NULL on size_t
+// overflow or memory allocation failure (including zero-size requests).
+AVIF_NODISCARD static inline void * avifAllocArray(size_t count, size_t elemSize)
+{
+    size_t totalSize;
+    if (!avifSafeMulSize(count, elemSize, &totalSize)) {
+        return NULL;
+    }
+    return avifAlloc(totalSize);
+}
 
 // ---------------------------------------------------------------------------
 // Utils
@@ -719,6 +775,10 @@ size_t avifROStreamRemainingBytes(const avifROStream * stream);
 // The following functions require byte alignment.
 AVIF_NODISCARD avifBool avifROStreamSkip(avifROStream * stream, size_t byteCount);
 AVIF_NODISCARD avifBool avifROStreamRead(avifROStream * stream, uint8_t * data, size_t size);
+// Validates that |size| bytes remain in |stream|, initializes |subStream| backed by |subRaw|
+// to cover that slice, and advances |stream| past the slice atomically.
+AVIF_NODISCARD avifBool
+avifROStreamReadSubstream(avifROStream * stream, avifROData * subRaw, avifROStream * subStream, size_t size, const char * diagContext);
 AVIF_NODISCARD avifBool avifROStreamReadU16(avifROStream * stream, uint16_t * v);
 AVIF_NODISCARD avifBool avifROStreamReadU16Endianness(avifROStream * stream, uint16_t * v, avifBool littleEndian);
 AVIF_NODISCARD avifBool avifROStreamReadU32(avifROStream * stream, uint32_t * v);
@@ -736,6 +796,11 @@ AVIF_NODISCARD avifBool avifROStreamSkipBits(avifROStream * stream, size_t bitCo
 AVIF_NODISCARD avifBool avifROStreamReadBitsU8(avifROStream * stream, uint8_t * v, size_t bitCount);
 AVIF_NODISCARD avifBool avifROStreamReadBitsU16(avifROStream * stream, uint16_t * v, size_t bitCount);
 AVIF_NODISCARD avifBool avifROStreamReadBitsU32(avifROStream * stream, uint32_t * v, size_t bitCount);
+
+// Note: Although avifExtentMerge() is only used in src/read.c and could be a static
+// function in that file, it is defined as an internal global function so that it can be
+// tested by unit tests.
+AVIF_NODISCARD avifResult avifExtentMerge(avifExtent * dst, const avifExtent * src);
 
 typedef struct avifRWStream
 {
