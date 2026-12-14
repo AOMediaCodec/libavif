@@ -39,6 +39,7 @@ jobs:
           -DAVIF_ZLIBPNG=LOCAL -DAVIF_JPEG=LOCAL
           -DAVIF_BUILD_EXAMPLES=OFF -DAVIF_BUILD_APPS=ON
           -DAVIF_BUILD_TESTS=OFF -DAVIF_ENABLE_WERROR=ON
+          -DAVIF_ENABLE_LINUX_RELEASE_HARDENING=ON
           -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
       - name: Build libavif
         run: cmake --build build --config Release --parallel
@@ -52,6 +53,30 @@ jobs:
             avifenc
             avifdec
             avifgainmaputil
+      - name: Verify hardening in the release ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+          extracted=$(mktemp -d)
+          trap 'rm -rf -- "$extracted"' EXIT
+          unzip -q build/linux-artifacts.zip -d "$extracted"
+          for app in avifenc avifdec avifgainmaputil; do
+            binary="$extracted/$app"
+            program_headers=$(readelf --program-headers --wide "$binary")
+            dynamic=$(readelf --dynamic --wide "$binary")
+            symbols=$(readelf --dyn-syms --wide "$binary")
+            if ! grep -Eq '^[[:space:]]*GNU_RELRO[[:space:]]' <<< "$program_headers" ||
+               ! grep -Eq '[(]FLAGS[)].*BIND_NOW|[(]FLAGS_1[)].*\bNOW\b' <<< "$dynamic"; then
+              echo "::error::$app is missing full RELRO"
+              exit 1
+            fi
+            # The bundled decoder already imports other Fortify symbols.
+            if ! grep -Eq '[[:space:]]UND[[:space:]]+__(fprintf|printf|snprintf|vsnprintf)_chk@' <<< "$symbols"; then
+              echo "::error::$app is missing Fortify-checked formatting calls"
+              exit 1
+            fi
+            printf 'Verified full RELRO and Fortify in %s\n' "$app"
+          done
       - name: Attest artifacts
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
