@@ -48,53 +48,61 @@
 
 typedef struct avifBits
 {
-    int error, eof;
-    uint64_t state;
-    uint32_t bitsLeft;
-    const uint8_t *ptr, *start, *end;
+    const uint8_t * data; // Never dereferenced past data[size - 1].
+    size_t size;          // In bytes.
+    size_t bitPos;        // Index of the next bit to read, in bits from the start of data.
+    avifBool error;       // Sticky: once set, it is never cleared and all further reads return 0.
 } avifBits;
 
-static inline uint32_t avifBitsReadPos(const avifBits * bits)
+static inline size_t avifBitsReadPos(const avifBits * bits)
 {
-    return (uint32_t)(bits->ptr - bits->start) * 8 - bits->bitsLeft;
+    return bits->bitPos;
 }
 
 static void avifBitsInit(avifBits * const bits, const uint8_t * const data, const size_t size)
 {
-    bits->ptr = bits->start = data;
-    bits->end = &bits->start[size];
-    bits->bitsLeft = 0;
-    bits->state = 0;
-    bits->error = 0;
-    bits->eof = (size == 0);
+    bits->data = data;
+    bits->size = size;
+    bits->bitPos = 0;
+    bits->error = AVIF_FALSE;
 }
 
-static void avifBitsRefill(avifBits * const bits, const uint32_t n)
+// Returns AVIF_TRUE if at least n bits (n <= 32) are left to read.
+static avifBool avifBitsHasBits(const avifBits * const bits, const uint32_t n)
 {
-    uint64_t state = 0;
-    do {
-        state <<= 8;
-        bits->bitsLeft += 8;
-        if (!bits->eof)
-            state |= *bits->ptr++;
-        if (bits->ptr >= bits->end) {
-            bits->error = bits->eof;
-            bits->eof = 1;
-        }
-    } while (n > bits->bitsLeft);
-    bits->state |= state << (64 - bits->bitsLeft);
+    const size_t byteIndex = bits->bitPos >> 3;
+    if (byteIndex > bits->size) {
+        return AVIF_FALSE;
+    }
+    const size_t bytesLeft = bits->size - byteIndex;
+    if (bytesLeft > 4) {
+        return AVIF_TRUE; // At least 33 bits are left.
+    }
+    return bytesLeft * 8 - (bits->bitPos & 7) >= n;
 }
 
-static uint32_t avifBitsRead(avifBits * const bits, const uint32_t n)
+// Reads n bits (most significant bit first) and returns them. n must be at most 32.
+// Reading 0 bits returns 0. Reading past the end of the data sets the sticky error flag and returns 0.
+static uint32_t avifBitsRead(avifBits * const bits, uint32_t n)
 {
-    if (n > bits->bitsLeft)
-        avifBitsRefill(bits, n);
-
-    const uint64_t state = bits->state;
-    bits->bitsLeft -= n;
-    bits->state <<= n;
-
-    return (uint32_t)(state >> (64 - n));
+    if (bits->error) {
+        return 0;
+    }
+    if (n > 32 || !avifBitsHasBits(bits, n)) {
+        bits->error = AVIF_TRUE;
+        return 0;
+    }
+    uint64_t value = 0;
+    while (n > 0) {
+        const uint32_t byte = bits->data[bits->bitPos >> 3];
+        const uint32_t bitsLeftInByte = 8 - (uint32_t)(bits->bitPos & 7);
+        const uint32_t numBits = (n < bitsLeftInByte) ? n : bitsLeftInByte;
+        const uint32_t chunk = (byte >> (bitsLeftInByte - numBits)) & ((1u << numBits) - 1);
+        value = (value << numBits) | chunk;
+        bits->bitPos += numBits;
+        n -= numBits;
+    }
+    return (uint32_t)value;
 }
 
 static uint32_t avifBitsReadUleb128(avifBits * bits)
@@ -111,7 +119,7 @@ static uint32_t avifBitsReadUleb128(avifBits * bits)
     } while (more && i < 56);
 
     if (val > UINT32_MAX || more) {
-        bits->error = 1;
+        bits->error = AVIF_TRUE;
         return 0;
     }
 
@@ -593,6 +601,30 @@ static avifBool parseAV2ContentInterpretation(avifBits * bits, avifSequenceHeade
 }
 #endif // defined(AVIF_CODEC_AVM)
 
+// ---------------------------------------------------------------------------
+// OBU byte range helpers
+
+// Sets *slice to the size bytes of obus starting at offset, if they are within obus.
+// This is the only function that forms a pointer into the OBU input.
+static avifBool avifOBUSlice(const avifROData * obus, size_t offset, size_t size, avifROData * slice)
+{
+    if (offset > obus->size || size > obus->size - offset) {
+        return AVIF_FALSE;
+    }
+    slice->data = obus->data + offset;
+    slice->size = size;
+    return AVIF_TRUE;
+}
+
+// Advances obus by numBytes, if numBytes is at most obus->size.
+static avifBool avifOBUSkip(avifROData * obus, size_t numBytes)
+{
+    if (numBytes > obus->size) {
+        return AVIF_FALSE;
+    }
+    return avifOBUSlice(obus, numBytes, obus->size - numBytes, obus);
+}
+
 static avifBool av1SequenceHeaderParse(avifSequenceHeader * header, const avifROData * sample)
 {
     avifROData obus = *sample;
@@ -626,20 +658,23 @@ static avifBool av1SequenceHeaderParse(avifSequenceHeader * header, const avifRO
             return AVIF_FALSE;
         }
 
-        const uint32_t init_bit_pos = avifBitsReadPos(&bits);
-        const uint32_t init_byte_pos = init_bit_pos >> 3;
-        if (obu_size > obus.size - init_byte_pos)
+        // The OBU header is a whole number of bytes.
+        const size_t init_byte_pos = avifBitsReadPos(&bits) >> 3;
+        avifROData payload;
+        if (!avifOBUSlice(&obus, init_byte_pos, obu_size, &payload)) {
             return AVIF_FALSE;
+        }
 
         if (obu_type == 1) { // Sequence Header
             avifBits seqHdrBits;
-            avifBitsInit(&seqHdrBits, obus.data + init_byte_pos, obu_size);
+            avifBitsInit(&seqHdrBits, payload.data, payload.size);
             return parseAV1SequenceHeader(&seqHdrBits, header);
         }
 
         // Skip this OBU
-        obus.data += (size_t)obu_size + init_byte_pos;
-        obus.size -= (size_t)obu_size + init_byte_pos;
+        if (!avifOBUSkip(&obus, init_byte_pos + payload.size)) {
+            return AVIF_FALSE;
+        }
     }
     return AVIF_FALSE;
 }
@@ -675,9 +710,10 @@ static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifRO
             return AVIF_FALSE;
         }
         const uint32_t obuPayloadSize = obuSize - obuHeaderSize;
-        const uint32_t initBitPos = avifBitsReadPos(&bits);
-        const uint32_t initBytePos = initBitPos >> 3;
-        if (obuPayloadSize > obus.size - initBytePos) {
+        // The obu_size field and the OBU header are a whole number of bytes.
+        const size_t initBytePos = avifBitsReadPos(&bits) >> 3;
+        avifROData payload;
+        if (!avifOBUSlice(&obus, initBytePos, obuPayloadSize, &payload)) {
             return AVIF_FALSE;
         }
 
@@ -686,7 +722,7 @@ static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifRO
                 return AVIF_FALSE;
             }
             avifBits seqHdrBits;
-            avifBitsInit(&seqHdrBits, obus.data + initBytePos, obuPayloadSize);
+            avifBitsInit(&seqHdrBits, payload.data, payload.size);
             if (!parseAV2SequenceHeader(&seqHdrBits, header)) {
                 return AVIF_FALSE;
             }
@@ -696,14 +732,15 @@ static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifRO
                 return AVIF_FALSE;
             }
             avifBits ciBits;
-            avifBitsInit(&ciBits, obus.data + initBytePos, obuPayloadSize);
+            avifBitsInit(&ciBits, payload.data, payload.size);
             if (!parseAV2ContentInterpretation(&ciBits, header)) {
                 return AVIF_FALSE;
             }
             break;
         }
-        obus.data += (size_t)obuPayloadSize + initBytePos;
-        obus.size -= (size_t)obuPayloadSize + initBytePos;
+        if (!avifOBUSkip(&obus, initBytePos + payload.size)) {
+            return AVIF_FALSE;
+        }
     }
     return sequenceHeaderFound;
 }
