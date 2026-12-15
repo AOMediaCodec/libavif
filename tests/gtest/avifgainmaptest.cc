@@ -1364,6 +1364,93 @@ TEST(ToneMapTest, ToneMapWithoutDecodedGainMap) {
       << diag.error;
 }
 
+TEST(ToneMapTest, ToneMapNullInputsAndNaNHeadroom) {
+  ImagePtr image = CreateTestImageWithGainMap(/*base_rendition_is_hdr=*/false);
+  ASSERT_NE(image, nullptr);
+
+  avifDiagnostics diag;
+  avifRGBImage tone_mapped = {};
+  tone_mapped.depth = 8;
+  tone_mapped.format = AVIF_RGB_FORMAT_RGBA;
+
+  EXPECT_EQ(avifImageApplyGainMap(/*baseImage=*/nullptr, image->gainMap,
+                                  /*hdrHeadroom=*/1.0f,
+                                  AVIF_COLOR_PRIMARIES_BT709,
+                                  AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                  &tone_mapped, /*clli=*/nullptr, &diag),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(avifImageApplyGainMap(image.get(), /*gainMap=*/nullptr,
+                                  /*hdrHeadroom=*/1.0f,
+                                  AVIF_COLOR_PRIMARIES_BT709,
+                                  AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                  &tone_mapped, /*clli=*/nullptr, &diag),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(avifImageApplyGainMap(image.get(), image->gainMap,
+                                  /*hdrHeadroom=*/1.0f,
+                                  AVIF_COLOR_PRIMARIES_BT709,
+                                  AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                  /*toneMappedImage=*/nullptr, /*clli=*/nullptr,
+                                  &diag),
+            AVIF_RESULT_INVALID_ARGUMENT);
+
+  avifRGBImage base_null_pixels = {};
+  base_null_pixels.width = image->width;
+  base_null_pixels.height = image->height;
+  base_null_pixels.depth = 8;
+  base_null_pixels.format = AVIF_RGB_FORMAT_RGBA;
+  base_null_pixels.rowBytes = image->width * 4;
+  base_null_pixels.pixels = nullptr;
+  EXPECT_EQ(avifRGBImageApplyGainMap(&base_null_pixels,
+                                     AVIF_COLOR_PRIMARIES_BT709,
+                                     AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                     image->gainMap, /*hdrHeadroom=*/0.0f,
+                                     AVIF_COLOR_PRIMARIES_BT709,
+                                     AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                     &tone_mapped, /*clli=*/nullptr, &diag),
+            AVIF_RESULT_INVALID_ARGUMENT);
+
+  testutil::AvifRgbImage base_valid(image.get(), 8, AVIF_RGB_FORMAT_RGBA);
+  EXPECT_EQ(avifRGBImageApplyGainMap(
+                &base_valid, AVIF_COLOR_PRIMARIES_BT709,
+                AVIF_TRANSFER_CHARACTERISTICS_SRGB, image->gainMap,
+                /*hdrHeadroom=*/std::nanf(""), AVIF_COLOR_PRIMARIES_BT709,
+                AVIF_TRANSFER_CHARACTERISTICS_SRGB, &tone_mapped,
+                /*clli=*/nullptr, &diag),
+            AVIF_RESULT_INVALID_ARGUMENT);
+}
+
+TEST(GainMapTest, ComputeGainMapNullPixels) {
+  ImagePtr yuv(avifImageCreate(4, 4, 8, AVIF_PIXEL_FORMAT_YUV444));
+  ASSERT_NE(yuv, nullptr);
+  testutil::AvifRgbImage valid_rgb(yuv.get(), 8, AVIF_RGB_FORMAT_RGBA);
+  avifRGBImage null_pixels = {};
+  null_pixels.width = yuv->width;
+  null_pixels.height = yuv->height;
+  null_pixels.depth = 8;
+  null_pixels.format = AVIF_RGB_FORMAT_RGBA;
+  null_pixels.rowBytes = yuv->width * 4;
+  null_pixels.pixels = nullptr;
+
+  GainMapPtr gain_map(avifGainMapCreate());
+  ASSERT_NE(gain_map, nullptr);
+  gain_map->image = avifImageCreate(4, 4, 8, AVIF_PIXEL_FORMAT_YUV444);
+  ASSERT_NE(gain_map->image, nullptr);
+
+  avifDiagnostics diag;
+  EXPECT_EQ(avifRGBImageComputeGainMap(&null_pixels, AVIF_COLOR_PRIMARIES_BT709,
+                                       AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                       &valid_rgb, AVIF_COLOR_PRIMARIES_BT709,
+                                       AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                       gain_map.get(), &diag),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(avifRGBImageComputeGainMap(&valid_rgb, AVIF_COLOR_PRIMARIES_BT709,
+                                       AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                       &null_pixels, AVIF_COLOR_PRIMARIES_BT709,
+                                       AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                       gain_map.get(), &diag),
+            AVIF_RESULT_INVALID_ARGUMENT);
+}
+
 TEST(GainMapTest, OpaqueProperties) {
   ImagePtr image = CreateTestImageWithGainMap(/*base_rendition_is_hdr=*/false);
   ASSERT_NE(image, nullptr);
