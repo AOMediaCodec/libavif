@@ -7184,6 +7184,12 @@ avifResult avifDecoderNextImage(avifDecoder * decoder)
     // for incremental decoding, as pixel rows need all channels to be decoded before being
     // accessible to the user.
     for (int c = 0; c < AVIF_ITEM_CATEGORY_COUNT; ++c) {
+        if ((c == AVIF_ITEM_ALPHA) && (decoder->data->tileInfos[AVIF_ITEM_COLOR].tileCount > 0) &&
+            (decoder->data->tileInfos[AVIF_ITEM_COLOR].decodedTileCount == 0)) {
+            // Wait for the first color tile to establish decoder->image's decoded dimensions and depth
+            // before allocating or copying alpha planes into decoder->image.
+            continue;
+        }
         AVIF_CHECKRES(avifDecoderDecodeTiles(decoder, nextImageIndex, &decoder->data->tileInfos[c]));
     }
 
@@ -7381,7 +7387,7 @@ static uint32_t avifGetDecodedRowCount(const avifDecoder * decoder, const avifTi
 
 uint32_t avifDecoderDecodedRowCount(const avifDecoder * decoder)
 {
-    if (decoder->data->tileInfos[AVIF_ITEM_COLOR].tileCount == 0) {
+    if (!decoder->data || !decoder->image || (decoder->data->tileInfos[AVIF_ITEM_COLOR].tileCount == 0)) {
         // decoder->imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR
         // was likely 0 when avifDecoderNextImage() was called.
         // avifDecoderDecodedRowCount() only describes decoder->image->yuvPlanes[0].
