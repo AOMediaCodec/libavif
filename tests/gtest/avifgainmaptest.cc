@@ -1,7 +1,9 @@
 // Copyright 2023 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <iostream>
 #include <string>
@@ -779,6 +781,34 @@ TEST(GainMapTest, DecodeColorNoGridGainMapGrid) {
   EXPECT_EQ(decoded->gainMap->image->height, 80u * 2u);
   EXPECT_EQ(decoded->gainMap->baseHdrHeadroom.n, 6u);
   EXPECT_EQ(decoded->gainMap->baseHdrHeadroom.d, 2u);
+}
+
+// A gain map grid whose first tile has an unknown codec type must be rejected
+// during parse even when gain maps are not decoded.
+TEST(GainMapTest, DecodeGainMapGridUnknownFirstTileCodecRejected) {
+  testutil::AvifRwData encoded = testutil::ReadFile(
+      std::string(data_path) + "color_nogrid_alpha_nogrid_gainmap_grid.avif");
+  ASSERT_NE(encoded.size, 0u);
+
+  constexpr char kTarget[] = "av01GMap";
+  uint8_t* tile_type = std::search(encoded.data, encoded.data + encoded.size,
+                                   kTarget, kTarget + sizeof(kTarget) - 1);
+  ASSERT_NE(tile_type, encoded.data + encoded.size);
+  std::memcpy(tile_type, "xxxx", 4);
+
+  for (avifImageContentTypeFlags content_to_decode :
+       std::initializer_list<avifImageContentTypeFlags>{
+           AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA,
+           AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA | AVIF_IMAGE_CONTENT_GAIN_MAP}) {
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    decoder->imageContentToDecode = content_to_decode;
+    ImagePtr decoded(avifImageCreateEmpty());
+    ASSERT_NE(decoded, nullptr);
+    EXPECT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
+                                    encoded.size),
+              AVIF_RESULT_INVALID_IMAGE_GRID);
+  }
 }
 
 TEST(GainMapTest, DecodeUnsupportedVersion) {

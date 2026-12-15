@@ -5,6 +5,7 @@
 #include <cstring>
 #include <iostream>
 #include <string>
+#include <vector>
 
 #include "avif/avif.h"
 #include "avif/avif_cxx.h"
@@ -164,6 +165,112 @@ TEST(AltrTest, SampleTransformZeroInputItemsRejected) {
                                                   encoded.data, encoded.size);
   EXPECT_NE(result, AVIF_RESULT_OK);
   EXPECT_NE(result, AVIF_RESULT_INTERNAL_ERROR);
+}
+
+void EncodeSampleTransform2x1Grid(testutil::AvifRwData* encoded) {
+  const ImagePtr image =
+      testutil::CreateImage(/*width=*/128, /*height=*/64, /*depth=*/16,
+                            AVIF_PIXEL_FORMAT_YUV444, AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  const uint32_t yuva[4] = {0, 32768, 32768, 65535};
+  testutil::FillImagePlain(image.get(), yuva);
+
+  const std::vector<ImagePtr> cells = testutil::ImageToGrid(image.get(), 2, 1);
+  ASSERT_EQ(cells.size(), 2u);
+  const std::vector<const avifImage*> cell_ptrs =
+      testutil::UniquePtrToRawPtr(cells);
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->speed = AVIF_SPEED_FASTEST;
+  encoder->quality = AVIF_QUALITY_WORST;
+  encoder->sampleTransformRecipe =
+      AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B;
+  ASSERT_EQ(avifEncoderAddImageGrid(encoder.get(), /*gridCols=*/2,
+                                    /*gridRows=*/1, cell_ptrs.data(),
+                                    AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_OK);
+  ASSERT_EQ(avifEncoderFinish(encoder.get(), encoded), AVIF_RESULT_OK);
+}
+
+// A 'sato' input grid whose first tile has an unknown codec type must be
+// rejected during parse instead of passing avifDecoderItemReadAndParse() and
+// triggering an assert failure in
+// avifDecoderItemCodecConfigOrFirstCellCodecConfig().
+TEST(AltrTest, SampleTransformGridUnknownFirstTileCodecRejected) {
+  testutil::AvifRwData encoded;
+  ASSERT_NO_FATAL_FAILURE(EncodeSampleTransform2x1Grid(&encoded));
+
+  // Replace the item type of the first tile of the residual grid from "av01" to
+  // an unknown type "xxxx", while leaving the second tile as "av01".
+  constexpr char kTarget[] = "av01SampleTransform";
+  uint8_t* tile_type = std::search(encoded.data, encoded.data + encoded.size,
+                                   kTarget, kTarget + sizeof(kTarget) - 1);
+  ASSERT_NE(tile_type, encoded.data + encoded.size);
+  std::memcpy(tile_type, "xxxx", 4);
+
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  decoder->imageContentToDecode |= AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS;
+  ImagePtr decoded(avifImageCreateEmpty());
+  ASSERT_NE(decoded, nullptr);
+  EXPECT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
+                                  encoded.size),
+            AVIF_RESULT_INVALID_IMAGE_GRID);
+}
+
+// Even when the first tile in 'dimg' order has a valid codec type, a later tile
+// with an unknown codec type that precedes it in 'meta->items' order must not
+// cause avifDecoderItemCodecConfigOrFirstCellCodecConfig() to assert.
+TEST(AltrTest, SampleTransformGridUnknownSecondTileCodecReversedDimgRejected) {
+  testutil::AvifRwData encoded;
+  ASSERT_NO_FATAL_FAILURE(EncodeSampleTransform2x1Grid(&encoded));
+
+  // Find the two residual tile 'infe' boxes ("av01SampleTransform") and read
+  // their 16-bit big-endian item_IDs (4 bytes before item_type in infe v2).
+  constexpr char kTarget[] = "av01SampleTransform";
+  constexpr size_t kTargetLen = sizeof(kTarget) - 1;
+  uint8_t* first_tile_type = std::search(
+      encoded.data, encoded.data + encoded.size, kTarget, kTarget + kTargetLen);
+  ASSERT_NE(first_tile_type, encoded.data + encoded.size);
+  ASSERT_GE(first_tile_type - encoded.data, 4);
+  uint8_t* second_tile_type =
+      std::search(first_tile_type + kTargetLen, encoded.data + encoded.size,
+                  kTarget, kTarget + kTargetLen);
+  ASSERT_NE(second_tile_type, encoded.data + encoded.size);
+  ASSERT_GE(second_tile_type - encoded.data, 4);
+
+  // Swap the two tile IDs in the residual grid's 'dimg' reference list inside
+  // 'iref' so the valid tile comes first in 'dimg' order while the unknown tile
+  // comes first in 'meta->items' order.
+  constexpr char kIref[] = "iref";
+  uint8_t* iref = std::search(encoded.data, encoded.data + encoded.size, kIref,
+                              kIref + sizeof(kIref) - 1);
+  ASSERT_NE(iref, encoded.data + encoded.size);
+  const uint8_t dimg_pair[6] = {0x00,
+                                0x02,
+                                first_tile_type[-4],
+                                first_tile_type[-3],
+                                second_tile_type[-4],
+                                second_tile_type[-3]};
+  uint8_t* dimg_refs = std::search(iref, encoded.data + encoded.size, dimg_pair,
+                                   dimg_pair + sizeof(dimg_pair));
+  ASSERT_NE(dimg_refs, encoded.data + encoded.size);
+  dimg_refs[2] = dimg_pair[4];
+  dimg_refs[3] = dimg_pair[5];
+  dimg_refs[4] = dimg_pair[2];
+  dimg_refs[5] = dimg_pair[3];
+
+  std::memcpy(first_tile_type, "xxxx", 4);
+
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  decoder->imageContentToDecode |= AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS;
+  ImagePtr decoded(avifImageCreateEmpty());
+  ASSERT_NE(decoded, nullptr);
+  EXPECT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
+                                  encoded.size),
+            AVIF_RESULT_INVALID_IMAGE_GRID);
 }
 
 //------------------------------------------------------------------------------
