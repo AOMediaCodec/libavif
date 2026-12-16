@@ -131,6 +131,23 @@ static avifBool avifJPEGHasCompatibleMatrixCoefficients(avifMatrixCoefficients m
     return AVIF_FALSE;
 }
 
+// For these H.273 matrices, neutral RGB has the same luma for every choice of Kr and Kb.
+static avifBool avifJPEGCanCopyGrayLuma(avifMatrixCoefficients matrixCoefficients)
+{
+    switch (matrixCoefficients) {
+        case AVIF_MATRIX_COEFFICIENTS_BT709:
+        case AVIF_MATRIX_COEFFICIENTS_FCC:
+        case AVIF_MATRIX_COEFFICIENTS_BT470BG:
+        case AVIF_MATRIX_COEFFICIENTS_BT601:
+        case AVIF_MATRIX_COEFFICIENTS_SMPTE240:
+        case AVIF_MATRIX_COEFFICIENTS_BT2020_NCL:
+        case AVIF_MATRIX_COEFFICIENTS_CHROMA_DERIVED_NCL:
+            return AVIF_TRUE;
+        default:
+            return AVIF_FALSE;
+    }
+}
+
 // This attempts to copy the internal representation of the JPEG directly into avifImage without
 // YUV->RGB conversion. If it returns AVIF_FALSE, a typical RGB->YUV conversion is required.
 static avifBool avifJPEGReadCopy(avifImage * avif, uint32_t sizeLimit, struct jpeg_decompress_struct * cinfo)
@@ -181,7 +198,8 @@ static avifBool avifJPEGReadCopy(avifImage * avif, uint32_t sizeLimit, struct jp
              cinfo->comp_info[0].v_samp_factor == cinfo->max_v_samp_factor)) {
             // Import to YUV/Grayscale: must use compatible matrixCoefficients.
             if (avifJPEGHasCompatibleMatrixCoefficients(avif->matrixCoefficients) ||
-                avif->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED) {
+                avif->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED ||
+                (avif->yuvFormat == AVIF_PIXEL_FORMAT_YUV400 && avifJPEGCanCopyGrayLuma(avif->matrixCoefficients))) {
                 // Grayscale->Grayscale: direct copy.
                 if ((avif->yuvFormat == AVIF_PIXEL_FORMAT_YUV400) || (avif->yuvFormat == AVIF_PIXEL_FORMAT_NONE)) {
                     avif->yuvFormat = AVIF_PIXEL_FORMAT_YUV400;
