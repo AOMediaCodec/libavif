@@ -54,6 +54,10 @@ static avifBool avifJPEGCopyPixels(avifImage * avif, uint32_t sizeLimit, struct 
     cinfo->raw_data_out = TRUE;
     jpeg_start_decompress(cinfo);
 
+    if (cinfo->output_width == 0 || cinfo->output_height == 0 || cinfo->num_components < 1 || cinfo->num_components > 3) {
+        return AVIF_FALSE;
+    }
+
     avif->width = cinfo->output_width;
     avif->height = cinfo->output_height;
     if (avif->width > sizeLimit / avif->height) {
@@ -68,15 +72,20 @@ static avifBool avifJPEGCopyPixels(avifImage * avif, uint32_t sizeLimit, struct 
     int linesPerCall[3] = { 0, 0, 0 };
     // expected count of sample lines (for each channel)
     int targetRead[3] = { 0, 0, 0 };
+    // allocated row width in bytes for each channel's scratch buffer
+    uint32_t rowCapacity[3] = { 0, 0, 0 };
     for (int i = 0; i < cinfo->num_components; ++i) {
         jpeg_component_info * comp = &cinfo->comp_info[i];
 
+        if (comp->v_samp_factor <= 0 || comp->AVIF_LIBJPEG_DCT_v_scaled_size <= 0 || comp->AVIF_LIBJPEG_DCT_h_scaled_size <= 0 ||
+            comp->width_in_blocks > UINT32_MAX / (uint32_t)comp->AVIF_LIBJPEG_DCT_h_scaled_size ||
+            comp->downsampled_height > (JDIMENSION)INT_MAX) {
+            return AVIF_FALSE;
+        }
         linesPerCall[i] = comp->v_samp_factor * comp->AVIF_LIBJPEG_DCT_v_scaled_size;
-        targetRead[i] = comp->downsampled_height;
-        buffer[i] = (*cinfo->mem->alloc_sarray)((j_common_ptr)cinfo,
-                                                JPOOL_IMAGE,
-                                                comp->width_in_blocks * comp->AVIF_LIBJPEG_DCT_h_scaled_size,
-                                                linesPerCall[i]);
+        targetRead[i] = (int)comp->downsampled_height;
+        rowCapacity[i] = (uint32_t)comp->width_in_blocks * (uint32_t)comp->AVIF_LIBJPEG_DCT_h_scaled_size;
+        buffer[i] = (*cinfo->mem->alloc_sarray)((j_common_ptr)cinfo, JPOOL_IMAGE, rowCapacity[i], (JDIMENSION)linesPerCall[i]);
         readLines = AVIF_MAX(readLines, linesPerCall[i]);
     }
 
@@ -101,20 +110,28 @@ static avifBool avifJPEGCopyPixels(avifImage * avif, uint32_t sizeLimit, struct 
     }
 
     int workComponents = avif->yuvFormat == AVIF_PIXEL_FORMAT_YUV400 ? 1 : cinfo->num_components;
+    for (int i = 0; i < workComponents; ++i) {
+        if (avif->yuvRowBytes[targetChannel[i]] > rowCapacity[i] ||
+            (uint32_t)targetRead[i] > avifImagePlaneHeight(avif, targetChannel[i])) {
+            return AVIF_FALSE;
+        }
+    }
 
     // count of already-read lines (for each channel)
     int alreadyRead[3] = { 0, 0, 0 };
     while (cinfo->output_scanline < cinfo->output_height) {
-        jpeg_read_raw_data(cinfo, buffer, readLines);
+        jpeg_read_raw_data(cinfo, buffer, (JDIMENSION)readLines);
 
         for (int i = 0; i < workComponents; ++i) {
             int linesRead = AVIF_MIN(targetRead[i] - alreadyRead[i], linesPerCall[i]);
             for (int j = 0; j < linesRead; ++j) {
-                memcpy(&avif->yuvPlanes[targetChannel[i]][avif->yuvRowBytes[targetChannel[i]] * (alreadyRead[i] + j)],
+                memcpy(&avif->yuvPlanes[targetChannel[i]][(size_t)avif->yuvRowBytes[targetChannel[i]] * (size_t)(alreadyRead[i] + j)],
                        buffer[i][j],
                        avif->yuvRowBytes[targetChannel[i]]);
             }
-            alreadyRead[i] += linesPerCall[i];
+            if (linesRead > 0) {
+                alreadyRead[i] += linesRead;
+            }
         }
     }
     return AVIF_TRUE;
@@ -139,7 +156,7 @@ static avifBool avifJPEGReadCopy(avifImage * avif, uint32_t sizeLimit, struct jp
         return AVIF_FALSE;
     }
 
-    if (cinfo->jpeg_color_space == JCS_YCbCr) {
+    if (cinfo->jpeg_color_space == JCS_YCbCr && cinfo->num_components == 3) {
         // Import from YUV: must use compatible matrixCoefficients.
         if (avifJPEGHasCompatibleMatrixCoefficients(avif->matrixCoefficients)) {
             // YUV->YUV: require precise match for pixel format.
@@ -175,7 +192,7 @@ static avifBool avifJPEGReadCopy(avifImage * avif, uint32_t sizeLimit, struct jp
                 return avifJPEGCopyPixels(avif, sizeLimit, cinfo);
             }
         }
-    } else if (cinfo->jpeg_color_space == JCS_GRAYSCALE) {
+    } else if (cinfo->jpeg_color_space == JCS_GRAYSCALE && cinfo->num_components == 1) {
         // Import from Grayscale: subsample not allowed.
         if ((cinfo->comp_info[0].h_samp_factor == cinfo->max_h_samp_factor &&
              cinfo->comp_info[0].v_samp_factor == cinfo->max_v_samp_factor)) {
@@ -220,7 +237,7 @@ static avifBool avifJPEGReadCopy(avifImage * avif, uint32_t sizeLimit, struct jp
                 return AVIF_TRUE;
             }
         }
-    } else if (cinfo->jpeg_color_space == JCS_RGB) {
+    } else if (cinfo->jpeg_color_space == JCS_RGB && cinfo->num_components == 3) {
         // RGB->RGB: subsample not allowed.
         if ((avif->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_IDENTITY) &&
             ((avif->yuvFormat == AVIF_PIXEL_FORMAT_YUV444) || (avif->yuvFormat == AVIF_PIXEL_FORMAT_NONE)) &&
@@ -246,7 +263,11 @@ static uint32_t avifJPEGReadUint32BigEndian(const uint8_t * src)
 // Returns the pointer in str to the first occurrence of substr. Returns NULL if substr cannot be found in str.
 static const uint8_t * avifJPEGFindSubstr(const uint8_t * str, size_t strLength, const uint8_t * substr, size_t substrLength)
 {
-    for (size_t index = 0; index + substrLength <= strLength; ++index) {
+    if (!str || !substr || substrLength == 0 || substrLength > strLength) {
+        return NULL;
+    }
+    const size_t maxIndex = strLength - substrLength;
+    for (size_t index = 0; index <= maxIndex; ++index) {
         if (!memcmp(&str[index], substr, substrLength)) {
             return &str[index];
         }
@@ -311,37 +332,80 @@ static uint16_t avifJPEGReadUint16LittleEndian(const uint8_t * src)
     return (uint16_t)((src[0] << 0) | (src[1] << 8));
 }
 
-// Reads 'numBytes' at 'offset', stores them in 'bytes' and increases 'offset'.
-static avifBool avifJPEGReadBytes(const avifROData * data, uint8_t * bytes, size_t * offset, uint32_t numBytes)
+// Bounds-checked sequential/seekable byte reader maintaining the invariant offset <= size.
+typedef struct avifJPEGByteReader
 {
-    if ((UINT32_MAX - *offset) < numBytes || data->size < (*offset + numBytes)) {
+    const uint8_t * data;
+    size_t size;
+    size_t offset;
+} avifJPEGByteReader;
+
+static avifBool avifJPEGByteReaderInit(avifJPEGByteReader * reader, const uint8_t * data, size_t size)
+{
+    if (!reader || (!data && size > 0)) {
         return AVIF_FALSE;
     }
-    memcpy(bytes, &data->data[*offset], numBytes);
-    *offset += numBytes;
+    reader->data = data;
+    reader->size = size;
+    reader->offset = 0;
     return AVIF_TRUE;
 }
 
-static avifBool avifJPEGReadU32(const avifROData * data, uint32_t * v, size_t * offset, avifBool isBigEndian)
+static size_t avifJPEGByteReaderRemaining(const avifJPEGByteReader * reader)
+{
+    return reader->size - reader->offset;
+}
+
+static avifBool avifJPEGByteReaderSeek(avifJPEGByteReader * reader, size_t newOffset)
+{
+    if (newOffset > reader->size) {
+        return AVIF_FALSE;
+    }
+    reader->offset = newOffset;
+    return AVIF_TRUE;
+}
+
+static avifBool avifJPEGByteReaderSkip(avifJPEGByteReader * reader, size_t numBytes)
+{
+    if (numBytes > avifJPEGByteReaderRemaining(reader)) {
+        return AVIF_FALSE;
+    }
+    reader->offset += numBytes;
+    return AVIF_TRUE;
+}
+
+static avifBool avifJPEGByteReaderReadBytes(avifJPEGByteReader * reader, uint8_t * out, size_t numBytes)
+{
+    if (numBytes > avifJPEGByteReaderRemaining(reader)) {
+        return AVIF_FALSE;
+    }
+    if (numBytes > 0) {
+        memcpy(out, &reader->data[reader->offset], numBytes);
+        reader->offset += numBytes;
+    }
+    return AVIF_TRUE;
+}
+
+static avifBool avifJPEGByteReaderReadU32(avifJPEGByteReader * reader, uint32_t * v, avifBool isBigEndian)
 {
     uint8_t bytes[4];
-    AVIF_CHECK(avifJPEGReadBytes(data, bytes, offset, 4));
+    AVIF_CHECK(avifJPEGByteReaderReadBytes(reader, bytes, sizeof(bytes)));
     *v = isBigEndian ? avifJPEGReadUint32BigEndian(bytes) : avifJPEGReadUint32LittleEndian(bytes);
     return AVIF_TRUE;
 }
 
-static avifBool avifJPEGReadS32(const avifROData * data, int32_t * v, size_t * offset, avifBool isBigEndian)
+static avifBool avifJPEGByteReaderReadS32(avifJPEGByteReader * reader, int32_t * v, avifBool isBigEndian)
 {
     uint32_t u;
-    AVIF_CHECK(avifJPEGReadU32(data, &u, offset, isBigEndian));
+    AVIF_CHECK(avifJPEGByteReaderReadU32(reader, &u, isBigEndian));
     *v = (int32_t)u;
     return AVIF_TRUE;
 }
 
-static avifBool avifJPEGReadU16(const avifROData * data, uint16_t * v, size_t * offset, avifBool isBigEndian)
+static avifBool avifJPEGByteReaderReadU16(avifJPEGByteReader * reader, uint16_t * v, avifBool isBigEndian)
 {
     uint8_t bytes[2];
-    AVIF_CHECK(avifJPEGReadBytes(data, bytes, offset, 2));
+    AVIF_CHECK(avifJPEGByteReaderReadBytes(reader, bytes, sizeof(bytes)));
     *v = isBigEndian ? avifJPEGReadUint16BigEndian(bytes) : avifJPEGReadUint16LittleEndian(bytes);
     return AVIF_TRUE;
 }
@@ -362,21 +426,30 @@ static avifBool avifJPEGReadU16(const avifROData * data, uint16_t * v, size_t * 
 // 33 and 48 which are used to compute the headroom.
 avifBool avifGetExifAppleHeadroom(const avifROData * exif, double * altHeadroom)
 {
-    *altHeadroom = 0.0f;
-    size_t offset = 0;
+    if (!exif || !altHeadroom) {
+        return AVIF_FALSE;
+    }
+    *altHeadroom = 0.0;
+    size_t tiffHeaderOffset = 0;
 
-    const avifResult result = avifGetExifTiffHeaderOffset(exif->data, exif->size, &offset);
+    const avifResult result = avifGetExifTiffHeaderOffset(exif->data, exif->size, &tiffHeaderOffset);
     if (result != AVIF_RESULT_OK) {
         return AVIF_FALSE; // Couldn't find the TIFF header
     }
 
-    avifBool isBigEndian = (exif->data[offset] == 'M');
-    offset += 4; // Skip the TIFF header.
+    // All TIFF IFD offsets are relative to the start of the TIFF header.
+    avifJPEGByteReader reader;
+    AVIF_CHECK(avifJPEGByteReaderInit(&reader, exif->data + tiffHeaderOffset, exif->size - tiffHeaderOffset));
+
+    uint8_t tiffHeader[4];
+    AVIF_CHECK(avifJPEGByteReaderReadBytes(&reader, tiffHeader, sizeof(tiffHeader)));
+    avifBool isBigEndian = (tiffHeader[0] == 'M');
 
     uint32_t offsetToIfd;
-    AVIF_CHECK(avifJPEGReadU32(exif, &offsetToIfd, &offset, isBigEndian));
+    AVIF_CHECK(avifJPEGByteReaderReadU32(&reader, &offsetToIfd, isBigEndian));
 
     avifBool inAppleMakerNotes = AVIF_FALSE;
+    size_t makerNotesBase = 0;
 
     // According to the Skia implementation, "Many images have a maker33 but not a maker48."
     // We assume the missing value (if any) to be zero.
@@ -387,36 +460,38 @@ avifBool avifGetExifAppleHeadroom(const avifROData * exif, double * altHeadroom)
     int numIfds = 0;
     const int maxIfds = 3; // Prevent infinite looping caused by malformed data.
     while (offsetToIfd != 0 && numIfds++ < maxIfds) {
-        offset = offsetToIfd;
+        AVIF_CHECK(avifJPEGByteReaderSeek(&reader, offsetToIfd));
         avifBool offsetToNextIfdAlreadySet = AVIF_FALSE;
 
         uint16_t fieldCount;
-        AVIF_CHECK(avifJPEGReadU16(exif, &fieldCount, &offset, isBigEndian));
+        AVIF_CHECK(avifJPEGByteReaderReadU16(&reader, &fieldCount, isBigEndian));
 
         for (uint16_t field = 0; field < fieldCount; ++field) {
             uint16_t tagId;
             uint16_t dataFormat;
             uint32_t numComponents;
             uint32_t tagData;
-            AVIF_CHECK(avifJPEGReadU16(exif, &tagId, &offset, isBigEndian));
-            AVIF_CHECK(avifJPEGReadU16(exif, &dataFormat, &offset, isBigEndian));
-            AVIF_CHECK(avifJPEGReadU32(exif, &numComponents, &offset, isBigEndian));
-            AVIF_CHECK(avifJPEGReadU32(exif, &tagData, &offset, isBigEndian));
+            AVIF_CHECK(avifJPEGByteReaderReadU16(&reader, &tagId, isBigEndian));
+            AVIF_CHECK(avifJPEGByteReaderReadU16(&reader, &dataFormat, isBigEndian));
+            AVIF_CHECK(avifJPEGByteReaderReadU32(&reader, &numComponents, isBigEndian));
+            AVIF_CHECK(avifJPEGByteReaderReadU32(&reader, &tagData, isBigEndian));
             if (tagId == 0x8769) { // Exif Offset (offset to a sub IFD)
-                // Move back to just before the tagData which contains the offset of the Exif IFD.
-                offset -= 4;
+                offsetToIfd = tagData;
+                offsetToNextIfdAlreadySet = AVIF_TRUE;
                 break;
             } else if (tagId == 0x927c) { // Maker Notes
-                size_t makerNotesOffset = tagData;
+                avifJPEGByteReader makerReader = reader;
+                AVIF_CHECK(avifJPEGByteReaderSeek(&makerReader, tagData));
                 uint8_t makerTag[AVIF_EXIF_APPLE_MAKER_NOTES_HEADER_LENGTH];
-                AVIF_CHECK(avifJPEGReadBytes(exif, makerTag, &makerNotesOffset, AVIF_EXIF_APPLE_MAKER_NOTES_HEADER_LENGTH));
+                AVIF_CHECK(avifJPEGByteReaderReadBytes(&makerReader, makerTag, sizeof(makerTag)));
                 // From https://exiftool.org/makernote_types.html
                 // Apple Maker Notes contain a header (below) followed by an IFD.
-                if (!memcmp(&makerTag, AVIF_EXIF_APPLE_MAKER_NOTES_HEADER, AVIF_EXIF_APPLE_MAKER_NOTES_HEADER_LENGTH)) {
-                    if (makerNotesOffset > UINT32_MAX) {
+                if (!memcmp(makerTag, AVIF_EXIF_APPLE_MAKER_NOTES_HEADER, AVIF_EXIF_APPLE_MAKER_NOTES_HEADER_LENGTH)) {
+                    if (makerReader.offset > UINT32_MAX) {
                         return AVIF_FALSE;
                     }
-                    offsetToIfd = (uint32_t)makerNotesOffset;
+                    makerNotesBase = tagData;
+                    offsetToIfd = (uint32_t)makerReader.offset;
                     inAppleMakerNotes = AVIF_TRUE;
                     offsetToNextIfdAlreadySet = AVIF_TRUE;
                     // Apple Maker Notes are always big endian, regardless of the endianness of the top level Exif.
@@ -425,19 +500,22 @@ avifBool avifGetExifAppleHeadroom(const avifROData * exif, double * altHeadroom)
                 }
             } else if (inAppleMakerNotes && (tagId == 33 || tagId == 48) && dataFormat == 10) {
                 // Offsets in the Apple Maker Notes are relative to the Maker Notes field.
-                if (offsetToIfd < AVIF_EXIF_APPLE_MAKER_NOTES_HEADER_LENGTH ||
-                    ((uint64_t)offsetToIfd - AVIF_EXIF_APPLE_MAKER_NOTES_HEADER_LENGTH + tagData) > SIZE_MAX) {
-                    return AVIF_FALSE; // Avoid under/over flow.
+                if (tagData > SIZE_MAX - makerNotesBase) {
+                    return AVIF_FALSE; // Avoid overflow.
                 }
-                size_t tmpOffset = (size_t)offsetToIfd - AVIF_EXIF_APPLE_MAKER_NOTES_HEADER_LENGTH + (size_t)tagData;
+                avifJPEGByteReader valueReader = reader;
+                AVIF_CHECK(avifJPEGByteReaderSeek(&valueReader, makerNotesBase + tagData));
                 int32_t numerator;
-                uint32_t denominator;
-                AVIF_CHECK(avifJPEGReadS32(exif, &numerator, &tmpOffset, isBigEndian));
-                AVIF_CHECK(avifJPEGReadU32(exif, &denominator, &tmpOffset, isBigEndian));
+                int32_t denominator;
+                AVIF_CHECK(avifJPEGByteReaderReadS32(&valueReader, &numerator, isBigEndian));
+                AVIF_CHECK(avifJPEGByteReaderReadS32(&valueReader, &denominator, isBigEndian));
                 if (denominator == 0) {
                     return AVIF_FALSE;
                 }
-                const double v = (double)numerator / denominator;
+                const double v = (double)numerator / (double)denominator;
+                if (!isfinite(v)) {
+                    return AVIF_FALSE;
+                }
                 if (tagId == 33) {
                     maker33 = v;
                 } else {
@@ -448,7 +526,7 @@ avifBool avifGetExifAppleHeadroom(const avifROData * exif, double * altHeadroom)
         }
 
         if (!offsetToNextIfdAlreadySet) {
-            AVIF_CHECK(avifJPEGReadU32(exif, &offsetToIfd, &offset, isBigEndian));
+            AVIF_CHECK(avifJPEGByteReaderReadU32(&reader, &offsetToIfd, isBigEndian));
         }
     }
 
@@ -471,6 +549,9 @@ avifBool avifGetExifAppleHeadroom(const avifROData * exif, double * altHeadroom)
             stops = -0.303 * maker48 + 2.303;
         }
     }
+    if (!isfinite(stops)) {
+        return AVIF_FALSE;
+    }
     *altHeadroom = stops;
 
     return AVIF_TRUE;
@@ -491,68 +572,107 @@ static avifBool avifJPEGReadInternal(FILE * f,
 
 // Arbitrary max number of jpeg segments to parse before giving up.
 #define MAX_JPEG_SEGMENTS 100
+// ITU-T T.81 allows arbitrary 0xFF fill bytes before a marker; cap pathological streams.
+#define MAX_JPEG_MARKER_FILL_BYTES 256
 
 // Finds the offset of the first MPF segment. Returns AVIF_TRUE if it was found.
-static avifBool avifJPEGFindMpfSegmentOffset(FILE * f, uint32_t * mpfOffset)
+static avifBool avifJPEGFindMpfSegmentOffset(FILE * f, uint64_t * mpfOffset)
 {
+    avifBool found = AVIF_FALSE;
     const long oldOffset = ftell(f);
     if (oldOffset < 0) {
         return AVIF_FALSE;
     }
 
-    uint32_t offset = 2; // Skip the 2 byte SOI (Start Of Image) marker.
-    if (fseek(f, offset, SEEK_SET) != 0) {
+    if (fseek(f, 0, SEEK_SET) != 0) {
         return AVIF_FALSE;
     }
 
-    uint8_t buffer[4];
-    int numSegments = 0;
-    while (numSegments < MAX_JPEG_SEGMENTS) {
-        ++numSegments;
-        // Read the APP<n> segment marker (2 bytes) and the segment size (2 bytes).
-        if (fread(buffer, 1, 4, f) != 4) {
-            fseek(f, oldOffset, SEEK_SET);
-            return AVIF_FALSE; // End of the file reached.
-        }
-        offset += 4;
+    uint8_t soi[2];
+    if (fread(soi, 1, sizeof(soi), f) != sizeof(soi) || soi[0] != 0xFF || soi[1] != 0xD8) {
+        goto cleanup;
+    }
+    uint64_t offset = 2; // Past the 2-byte SOI (Start Of Image) marker.
 
-        // Total APP<n> segment byte count, including the byte count value (2 bytes), but excluding the 2 byte APP<n> marker itself.
-        const uint16_t segmentLength = avifJPEGReadUint16BigEndian(&buffer[2]);
+    for (int numSegments = 0; numSegments < MAX_JPEG_SEGMENTS; ++numSegments) {
+        uint8_t markerPrefix;
+        if (fread(&markerPrefix, 1, 1, f) != 1 || markerPrefix != 0xFF) {
+            goto cleanup;
+        }
+        ++offset;
+
+        uint8_t markerCode;
+        int fillBytes = 0;
+        do {
+            if (fread(&markerCode, 1, 1, f) != 1) {
+                goto cleanup;
+            }
+            ++offset;
+            if (markerCode == 0xFF && ++fillBytes > MAX_JPEG_MARKER_FILL_BYTES) {
+                goto cleanup;
+            }
+        } while (markerCode == 0xFF);
+
+        // Stop at stuffed byte (0x00), EOI (0xD9), or SOS (0xDA); APP2 MPF segments precede scan data.
+        if (markerCode == 0x00 || markerCode == 0xD9 || markerCode == 0xDA) {
+            goto cleanup;
+        }
+        // Standalone markers (RST0..RST7, SOI, TEM) carry no length field.
+        if ((markerCode >= 0xD0 && markerCode <= 0xD8) || markerCode == 0x01) {
+            continue;
+        }
+
+        uint8_t lengthBytes[2];
+        if (fread(lengthBytes, 1, sizeof(lengthBytes), f) != sizeof(lengthBytes)) {
+            goto cleanup;
+        }
+        offset += 2;
+
+        // Total segment byte count, including the 2-byte length field, excluding the marker itself.
+        const uint16_t segmentLength = avifJPEGReadUint16BigEndian(lengthBytes);
         if (segmentLength < 2) {
-            fseek(f, oldOffset, SEEK_SET);
-            return AVIF_FALSE; // Invalid length.
-        } else if (segmentLength < 2 + AVIF_JPEG_MPF_HEADER_LENGTH) {
+            goto cleanup; // Invalid length.
+        }
+        const uint64_t payloadLength = (uint64_t)segmentLength - 2;
+        if (payloadLength < AVIF_JPEG_MPF_HEADER_LENGTH) {
             // Cannot be an MPF segment, skip to the next segment.
-            offset += segmentLength - 2;
-            if (fseek(f, offset, SEEK_SET) != 0) {
-                fseek(f, oldOffset, SEEK_SET);
-                return AVIF_FALSE;
+            if (offset > (uint64_t)LONG_MAX || payloadLength > (uint64_t)LONG_MAX - offset) {
+                goto cleanup;
+            }
+            offset += payloadLength;
+            if (fseek(f, (long)offset, SEEK_SET) != 0) {
+                goto cleanup;
             }
             continue;
         }
 
         uint8_t identifier[AVIF_JPEG_MPF_HEADER_LENGTH];
         if (fread(identifier, 1, AVIF_JPEG_MPF_HEADER_LENGTH, f) != AVIF_JPEG_MPF_HEADER_LENGTH) {
-            fseek(f, oldOffset, SEEK_SET);
-            return AVIF_FALSE; // End of the file reached.
+            goto cleanup; // End of the file reached.
         }
         offset += AVIF_JPEG_MPF_HEADER_LENGTH;
 
-        if (buffer[1] == (JPEG_APP0 + 2) && !memcmp(identifier, AVIF_JPEG_MPF_HEADER, AVIF_JPEG_MPF_HEADER_LENGTH)) {
+        if (markerCode == (JPEG_APP0 + 2) && !memcmp(identifier, AVIF_JPEG_MPF_HEADER, AVIF_JPEG_MPF_HEADER_LENGTH)) {
             // MPF segment found.
             *mpfOffset = offset;
-            fseek(f, oldOffset, SEEK_SET);
-            return AVIF_TRUE;
+            found = AVIF_TRUE;
+            goto cleanup;
         }
 
         // Skip to the next segment.
-        offset += segmentLength - 2 - AVIF_JPEG_MPF_HEADER_LENGTH;
-        if (fseek(f, offset, SEEK_SET) != 0) {
-            fseek(f, oldOffset, SEEK_SET);
-            return AVIF_FALSE;
+        const uint64_t remainingPayload = payloadLength - AVIF_JPEG_MPF_HEADER_LENGTH;
+        if (offset > (uint64_t)LONG_MAX || remainingPayload > (uint64_t)LONG_MAX - offset) {
+            goto cleanup;
+        }
+        offset += remainingPayload;
+        if (fseek(f, (long)offset, SEEK_SET) != 0) {
+            goto cleanup;
         }
     }
-    return AVIF_FALSE;
+
+cleanup:
+    (void)fseek(f, oldOffset, SEEK_SET);
+    return found;
 }
 
 // Searches for a node called 'nameSpace:nodeName' in the children (or descendants if 'recursive' is set) of 'parentNode'.
@@ -583,10 +703,10 @@ static xmlNode * avifJPEGFindXMLNodeByName(const xmlNode * parentNode, const cha
 
 static xmlDoc * avifJPEGReadXMLMemory(const uint8_t * data, size_t size, const char * url)
 {
-    if (size > INT_MAX) {
+    if (!data || size == 0 || size > INT_MAX) {
         return NULL;
     }
-    return xmlReadMemory((const char *)data, (int)size, url, NULL, /*options=*/0);
+    return xmlReadMemory((const char *)data, (int)size, url, NULL, XML_PARSE_NONET);
 }
 
 // Finds the value of a gain map metadata property, that can be either stored as an attribute of 'descriptionNode'
@@ -826,17 +946,16 @@ static avifBool avifJPEGFindGainMapPropertyDoubles(const xmlNode * descriptionNo
             // If there is only 1 value, it's copied into the rest of the array.
             values[i] = values[i - 1];
         } else {
-            int charsRead;
-            if (sscanf(textValues[i], "%lf%n", &values[i], &charsRead) < 1) {
-                return AVIF_FALSE; // Was not able to parse the full string value as a double.
+            int charsRead = 0;
+            if (sscanf(textValues[i], "%lf%n", &values[i], &charsRead) < 1 || charsRead <= 0 || !isfinite(values[i])) {
+                return AVIF_FALSE; // Was not able to parse the full string value as a finite double.
             }
             // Make sure that remaining characters (if any) are only whitespace.
-            const int len = (int)strlen(textValues[i]);
-            while (charsRead < len) {
-                if (!isspace((unsigned char)textValues[i][charsRead])) {
+            const size_t len = strlen(textValues[i]);
+            for (size_t pos = (size_t)charsRead; pos < len; ++pos) {
+                if (!isspace((unsigned char)textValues[i][pos])) {
                     return AVIF_FALSE; // Invalid character.
                 }
-                ++charsRead;
             }
         }
     }
@@ -980,13 +1099,17 @@ static avifBool avifJPEGExtractGainMapImageFromMpf(FILE * f,
                                                    avifImage * avif,
                                                    avifChromaDownsampling chromaDownsampling)
 {
-    size_t offset = 0;
+    if (!segmentData) {
+        return AVIF_FALSE;
+    }
+    avifJPEGByteReader reader;
+    AVIF_CHECK(avifJPEGByteReaderInit(&reader, segmentData->data, segmentData->size));
 
     const uint8_t littleEndian[4] = { 0x49, 0x49, 0x2A, 0x00 }; // "II*\0"
     const uint8_t bigEndian[4] = { 0x4D, 0x4D, 0x00, 0x2A };    // "MM\0*"
 
     uint8_t endiannessTag[4];
-    AVIF_CHECK(avifJPEGReadBytes(segmentData, endiannessTag, &offset, 4));
+    AVIF_CHECK(avifJPEGByteReaderReadBytes(&reader, endiannessTag, sizeof(endiannessTag)));
 
     avifBool isBigEndian;
     if (!memcmp(endiannessTag, bigEndian, 4)) {
@@ -998,29 +1121,25 @@ static avifBool avifJPEGExtractGainMapImageFromMpf(FILE * f,
     }
 
     uint32_t offsetToFirstIfd;
-    AVIF_CHECK(avifJPEGReadU32(segmentData, &offsetToFirstIfd, &offset, isBigEndian));
-    if (offsetToFirstIfd < offset) {
+    AVIF_CHECK(avifJPEGByteReaderReadU32(&reader, &offsetToFirstIfd, isBigEndian));
+    if (offsetToFirstIfd < reader.offset) {
         return AVIF_FALSE;
     }
-    offset = offsetToFirstIfd;
+    AVIF_CHECK(avifJPEGByteReaderSeek(&reader, offsetToFirstIfd));
 
     // Read MP (Multi-Picture) tags.
     uint16_t mpTagCount;
-    AVIF_CHECK(avifJPEGReadU16(segmentData, &mpTagCount, &offset, isBigEndian));
+    AVIF_CHECK(avifJPEGByteReaderReadU16(&reader, &mpTagCount, isBigEndian));
 
     // See also https://www.media.mit.edu/pia/Research/deepview/exif.html
     uint32_t numImages = 0;
     uint32_t mpEntryOffset = 0;
     for (int mpTagIdx = 0; mpTagIdx < mpTagCount; ++mpTagIdx) {
         uint16_t tagId;
-        AVIF_CHECK(avifJPEGReadU16(segmentData, &tagId, &offset, isBigEndian));
-        if (UINT32_MAX - offset < 2 + 4) {
-            return AVIF_FALSE;
-        }
-        offset += 2; // Skip data format.
-        offset += 4; // Skip num components.
+        AVIF_CHECK(avifJPEGByteReaderReadU16(&reader, &tagId, isBigEndian));
+        AVIF_CHECK(avifJPEGByteReaderSkip(&reader, 2 + 4)); // Skip data format and num components.
         uint8_t valueBytes[4];
-        AVIF_CHECK(avifJPEGReadBytes(segmentData, valueBytes, &offset, 4));
+        AVIF_CHECK(avifJPEGByteReaderReadBytes(&reader, valueBytes, sizeof(valueBytes)));
         const uint32_t value = isBigEndian ? avifJPEGReadUint32BigEndian(valueBytes) : avifJPEGReadUint32LittleEndian(valueBytes);
 
         switch (tagId) { // MPFVersion
@@ -1042,28 +1161,24 @@ static avifBool avifJPEGExtractGainMapImageFromMpf(FILE * f,
                 break;
         }
     }
-    if (numImages < 2 || mpEntryOffset < offset) {
+    if (numImages < 2 || mpEntryOffset < reader.offset) {
         return AVIF_FALSE;
     }
-    offset = mpEntryOffset;
+    AVIF_CHECK(avifJPEGByteReaderSeek(&reader, mpEntryOffset));
+    if (numImages > avifJPEGByteReaderRemaining(&reader) / 16) {
+        return AVIF_FALSE;
+    }
 
-    uint32_t mpfSegmentOffset;
+    uint64_t mpfSegmentOffset;
     AVIF_CHECK(avifJPEGFindMpfSegmentOffset(f, &mpfSegmentOffset));
 
     for (uint32_t imageIdx = 0; imageIdx < numImages; ++imageIdx) {
-        if (UINT32_MAX - offset < 4) {
-            return AVIF_FALSE;
-        }
-        offset += 4; // Skip "Individual Image Attribute"
+        AVIF_CHECK(avifJPEGByteReaderSkip(&reader, 4)); // Skip "Individual Image Attribute"
         uint32_t imageSize;
-        AVIF_CHECK(avifJPEGReadU32(segmentData, &imageSize, &offset, isBigEndian));
+        AVIF_CHECK(avifJPEGByteReaderReadU32(&reader, &imageSize, isBigEndian));
         uint32_t imageDataOffset;
-        AVIF_CHECK(avifJPEGReadU32(segmentData, &imageDataOffset, &offset, isBigEndian));
-
-        if (UINT32_MAX - offset < 4) {
-            return AVIF_FALSE;
-        }
-        offset += 4; // Skip "Dependent image Entry Number" (2 + 2 bytes)
+        AVIF_CHECK(avifJPEGByteReaderReadU32(&reader, &imageDataOffset, isBigEndian));
+        AVIF_CHECK(avifJPEGByteReaderSkip(&reader, 4)); // Skip "Dependent image Entry Number" (2 + 2 bytes)
         if (imageDataOffset == 0) {
             // 0 is a special value which indicates the first image.
             // Assume the first image cannot be the gain map and skip it.
@@ -1071,8 +1186,11 @@ static avifBool avifJPEGExtractGainMapImageFromMpf(FILE * f,
         }
 
         // Offsets are relative to the start of the MPF segment. Make them absolute.
-        imageDataOffset += mpfSegmentOffset;
-        if (fseek(f, imageDataOffset, SEEK_SET) != 0) {
+        if (mpfSegmentOffset > (uint64_t)LONG_MAX || imageDataOffset > (uint64_t)LONG_MAX - mpfSegmentOffset) {
+            return AVIF_FALSE;
+        }
+        const uint64_t absOffset = mpfSegmentOffset + imageDataOffset;
+        if (fseek(f, (long)absOffset, SEEK_SET) != 0) {
             return AVIF_FALSE;
         }
         // Read the image and check its XMP to see if it's a gain map.
@@ -1274,14 +1392,19 @@ static avifBool avifJPEGMergeXMP(const uint8_t * standardXMPData,
     while (cur != NULL) {
         // Copy the child.
         xmlNode * childCopy = xmlDocCopyNode(cur, xmpDoc, 1);
+        if (childCopy == NULL) {
+            fprintf(stderr, "XMP extraction failed: out of memory copying extended XMP node\n");
+            isValid = AVIF_FALSE;
+            goto cleanup_xml;
+        }
         xmlAddChild(xmpRdf, childCopy);
         cur = cur->next;
     }
 
     // Dump the new XMP to avif->xmp.
-    int buffer_size;
+    int buffer_size = 0;
     xmlDocDumpFormatMemory(xmpDoc, &xmlBuff, &buffer_size, 1);
-    if (xmlBuff == NULL) {
+    if (xmlBuff == NULL || buffer_size <= 0) {
         fprintf(stderr, "Error: Could not dump XML to memory.\n");
         isValid = AVIF_FALSE;
         goto cleanup_xml;
@@ -1293,7 +1416,7 @@ static avifBool avifJPEGMergeXMP(const uint8_t * standardXMPData,
         isValid = AVIF_FALSE;
         goto cleanup_xml;
     }
-    memcpy(xmp->data, xmlBuff, buffer_size);
+    memcpy(xmp->data, xmlBuff, (size_t)buffer_size);
 cleanup_xml:
     xmlFreeDoc(xmpDoc);
     xmlFreeDoc(extendedXMPDoc);
@@ -1368,7 +1491,7 @@ static avifBool avifJPEGReadInternal(FILE * f,
     jpeg_read_header(&cinfo, TRUE);
 
     jpeg_calc_output_dimensions(&cinfo);
-    if (cinfo.output_width > sizeLimit / cinfo.output_height) {
+    if (cinfo.output_width == 0 || cinfo.output_height == 0 || cinfo.output_width > sizeLimit / cinfo.output_height) {
         fprintf(stderr, "Too big JPEG dimensions (%u x %u > %u px): %s\n", cinfo.output_width, cinfo.output_height, sizeLimit, inputFilename);
         goto cleanup;
     }
@@ -1423,7 +1546,11 @@ static avifBool avifJPEGReadInternal(FILE * f,
         cinfo.out_color_space = JCS_RGB;
         jpeg_start_decompress(&cinfo);
 
-        int row_stride = cinfo.output_width * cinfo.output_components;
+        if (cinfo.output_components <= 0 || cinfo.output_width > UINT32_MAX / (uint32_t)cinfo.output_components) {
+            fprintf(stderr, "Invalid JPEG output row stride: %s\n", inputFilename);
+            goto cleanup;
+        }
+        const JDIMENSION row_stride = cinfo.output_width * (JDIMENSION)cinfo.output_components;
         JSAMPARRAY buffer = (*cinfo.mem->alloc_sarray)((j_common_ptr)&cinfo, JPOOL_IMAGE, row_stride, 1);
 
         if (avif->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_YCGCO_RO) {
@@ -1453,11 +1580,15 @@ static avifBool avifJPEGReadInternal(FILE * f,
             fprintf(stderr, "Conversion to YUV failed: %s (out of memory)\n", inputFilename);
             goto cleanup;
         }
+        if (row_stride != rgb.rowBytes) {
+            fprintf(stderr, "Conversion to YUV failed: unexpected JPEG row stride (%u != %u): %s\n", row_stride, rgb.rowBytes, inputFilename);
+            goto cleanup;
+        }
 
-        int row = 0;
+        uint32_t row = 0;
         while (cinfo.output_scanline < cinfo.output_height) {
             jpeg_read_scanlines(&cinfo, buffer, 1);
-            uint8_t * pixelRow = &rgb.pixels[row * rgb.rowBytes];
+            uint8_t * pixelRow = &rgb.pixels[(size_t)row * rgb.rowBytes];
             memcpy(pixelRow, buffer[0], rgb.rowBytes);
             ++row;
         }
@@ -1779,16 +1910,26 @@ avifBool avifJPEGPeek(const char * inputFilename, avifImage * avif)
 
 avifBool avifJPEGWrite(const char * outputFilename, const avifImage * avif, int jpegQuality, avifChromaUpsampling chromaUpsampling)
 {
-    avifBool ret = AVIF_FALSE;
-    FILE * f = NULL;
-
-    struct jpeg_compress_struct cinfo;
-    struct jpeg_error_mgr jerr;
-    JSAMPROW row_pointer[1];
-    cinfo.err = jpeg_std_error(&jerr);
-    jpeg_create_compress(&cinfo);
+    volatile avifBool ret = AVIF_FALSE;
+    FILE * volatile f = NULL;
+    avifRWData exif = { NULL, 0 };
+    avifRWData xmp = { NULL, 0 };
 
     avifRGBImage rgbData;
+    memset(&rgbData, 0, sizeof(avifRGBImage));
+
+    struct my_error_mgr jerr;
+    struct jpeg_compress_struct cinfo;
+    JSAMPROW row_pointer[1];
+    memset(&cinfo, 0, sizeof(cinfo));
+    cinfo.err = jpeg_std_error(&jerr.pub);
+    jerr.pub.error_exit = my_error_exit;
+    if (setjmp(jerr.setjmp_buffer)) {
+        goto cleanup;
+    }
+
+    jpeg_create_compress(&cinfo);
+
     avifRGBImageSetDefaults(&rgbData, avif);
     rgbData.format = avif->yuvFormat == AVIF_PIXEL_FORMAT_YUV400 ? AVIF_RGB_FORMAT_GRAY : AVIF_RGB_FORMAT_RGB;
     rgbData.chromaUpsampling = chromaUpsampling;
@@ -1831,6 +1972,10 @@ avifBool avifJPEGWrite(const char * outputFilename, const avifImage * avif, int 
     jpeg_start_compress(&cinfo, TRUE);
 
     if (avif->icc.data && (avif->icc.size > 0)) {
+        if (avif->icc.size > UINT_MAX) {
+            fprintf(stderr, "Error writing JPEG metadata: ICC profile is too big\n");
+            goto cleanup;
+        }
         // Note: jpeg_write_icc_profile() could be used instead.
         write_icc_profile(&cinfo, avif->icc.data, (unsigned int)avif->icc.size);
     }
@@ -1843,13 +1988,17 @@ avifBool avifJPEGWrite(const char * outputFilename, const avifImage * avif, int 
             goto cleanup;
         }
 
-        avifRWData exif = { NULL, 0 };
-        if (avifRWDataRealloc(&exif, AVIF_JPEG_EXIF_HEADER_LENGTH + avif->exif.size - exifTiffHeaderOffset) != AVIF_RESULT_OK) {
+        const size_t exifTiffSize = avif->exif.size - exifTiffHeaderOffset;
+        if (exifTiffSize > SIZE_MAX - AVIF_JPEG_EXIF_HEADER_LENGTH) {
+            fprintf(stderr, "Error writing JPEG metadata: Exif payload is too big\n");
+            goto cleanup;
+        }
+        if (avifRWDataRealloc(&exif, AVIF_JPEG_EXIF_HEADER_LENGTH + exifTiffSize) != AVIF_RESULT_OK) {
             fprintf(stderr, "Error writing JPEG metadata: out of memory\n");
             goto cleanup;
         }
         memcpy(exif.data, AVIF_JPEG_EXIF_HEADER, AVIF_JPEG_EXIF_HEADER_LENGTH);
-        memcpy(exif.data + AVIF_JPEG_EXIF_HEADER_LENGTH, avif->exif.data + exifTiffHeaderOffset, avif->exif.size - exifTiffHeaderOffset);
+        memcpy(exif.data + AVIF_JPEG_EXIF_HEADER_LENGTH, avif->exif.data + exifTiffHeaderOffset, exifTiffSize);
         // We already rotated the pixels if necessary in avifApplyTransforms(), so we set the orientation to 1 (no rotation, no mirror).
         result = avifSetExifOrientation(&exif, 1);
         if (result != AVIF_RESULT_OK) {
@@ -1859,7 +2008,6 @@ avifBool avifJPEGWrite(const char * outputFilename, const avifImage * avif, int 
                 // In both cases, we can ignore the error.
             } else {
                 fprintf(stderr, "Error writing JPEG metadata: %s\n", avifResultToString(result));
-                avifRWDataFree(&exif);
                 goto cleanup;
             }
         }
@@ -1888,7 +2036,6 @@ avifBool avifJPEGWrite(const char * outputFilename, const avifImage * avif, int 
             //   "It is unusual for XMP to exceed 65502 bytes; typically, it is around 2 KB."
             fprintf(stderr, "Warning writing JPEG metadata: XMP payload is too big and was dropped\n");
         } else {
-            avifRWData xmp = { NULL, 0 };
             if (avifRWDataRealloc(&xmp, AVIF_JPEG_STANDARD_XMP_TAG_LENGTH + avif->xmp.size) != AVIF_RESULT_OK) {
                 fprintf(stderr, "Error writing JPEG metadata: out of memory\n");
                 goto cleanup;
@@ -1901,7 +2048,7 @@ avifBool avifJPEGWrite(const char * outputFilename, const avifImage * avif, int 
     }
 
     while (cinfo.next_scanline < cinfo.image_height) {
-        row_pointer[0] = &rgbView.pixels[cinfo.next_scanline * rgbView.rowBytes];
+        row_pointer[0] = &rgbView.pixels[(size_t)cinfo.next_scanline * rgbView.rowBytes];
         (void)jpeg_write_scanlines(&cinfo, row_pointer, 1);
     }
 
@@ -1913,6 +2060,8 @@ cleanup:
         fclose(f);
     }
     jpeg_destroy_compress(&cinfo);
+    avifRWDataFree(&exif);
+    avifRWDataFree(&xmp);
     avifRGBImageFreePixels(&rgbData);
     return ret;
 }

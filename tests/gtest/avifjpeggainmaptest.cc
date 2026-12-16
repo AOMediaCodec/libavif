@@ -6,9 +6,11 @@
 #include <stdint.h>
 #include <string.h>
 
+#include <fstream>
 #include <limits>
 #include <memory>
 #include <new>
+#include <vector>
 
 #include "avif/avif.h"
 #include "avifjpeg.h"
@@ -508,6 +510,331 @@ TEST(JpegTest, TooLargeXMP) {
                                        &is_avif_gain_map));
 }
 #endif  // SIZE_MAX > UINT_MAX
+
+TEST(JpegTest, ExifAppleHeadroomWithPrefix) {
+  // Synthetic big-endian TIFF containing IFD0 -> ExifOffset -> Apple MakerNotes
+  // with tag 33 = 2/1 and tag 48 = 0/1 (expected headroom = 3.0).
+  const std::vector<uint8_t> kTiffPayload = {
+      // TIFF header (offset 0..7)
+      'M',
+      'M',
+      0,
+      42,
+      0,
+      0,
+      0,
+      8,
+      // IFD0 at offset 8 (18 bytes)
+      0,
+      1,  // fieldCount = 1
+      0x87,
+      0x69,
+      0,
+      4,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      26,  // ExifOffset -> 26
+      0,
+      0,
+      0,
+      0,  // nextIfd = 0
+      // Exif IFD at offset 26 (18 bytes)
+      0,
+      1,  // fieldCount = 1
+      0x92,
+      0x7c,
+      0,
+      7,
+      0,
+      0,
+      0,
+      60,
+      0,
+      0,
+      0,
+      44,  // MakerNotes -> 44
+      0,
+      0,
+      0,
+      0,  // nextIfd = 0
+      // Apple MakerNotes header at offset 44 (14 bytes)
+      'A',
+      'p',
+      'p',
+      'l',
+      'e',
+      ' ',
+      'i',
+      'O',
+      'S',
+      0,
+      0,
+      1,
+      'M',
+      'M',
+      // MakerNotes IFD at offset 58 (30 bytes)
+      0,
+      2,  // fieldCount = 2
+      0,
+      33,
+      0,
+      10,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      44,  // tag 33 -> base 44 + 44 = 88
+      0,
+      48,
+      0,
+      10,
+      0,
+      0,
+      0,
+      1,
+      0,
+      0,
+      0,
+      52,  // tag 48 -> base 44 + 52 = 96
+      0,
+      0,
+      0,
+      0,  // nextIfd = 0
+      // Tag 33 SRATIONAL at offset 88: 2 / 1
+      0,
+      0,
+      0,
+      2,
+      0,
+      0,
+      0,
+      1,
+      // Tag 48 SRATIONAL at offset 96: 0 / 1
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      1,
+  };
+
+  double headroom = 0.0;
+  const avifROData raw_exif = {kTiffPayload.data(), kTiffPayload.size()};
+  ASSERT_TRUE(avifGetExifAppleHeadroom(&raw_exif, &headroom));
+  EXPECT_DOUBLE_EQ(headroom, 3.0);
+
+  // Prepending "Exif\0\0" shifts TIFF header to offset 6; all TIFF offsets
+  // remain relative to the TIFF header and must still decode identically.
+  std::vector<uint8_t> prefixed_exif = {'E', 'x', 'i', 'f', 0, 0};
+  prefixed_exif.insert(prefixed_exif.end(), kTiffPayload.begin(),
+                       kTiffPayload.end());
+  const avifROData prefixed_ro = {prefixed_exif.data(), prefixed_exif.size()};
+  headroom = 0.0;
+  ASSERT_TRUE(avifGetExifAppleHeadroom(&prefixed_ro, &headroom));
+  EXPECT_DOUBLE_EQ(headroom, 3.0);
+}
+
+TEST(JpegTest, ExifAppleHeadroomNegativeDenominatorAndChainedIfd) {
+  // Negative SRATIONAL denominator: tag 33 = -2 / -1 = +2.0, tag 48 = 0 / 1.
+  // Reading denominator as uint32_t gave -2 / 4294967295 (< 1.0 -> headroom
+  // 1.8) instead of +2.0 (>= 1.0 -> headroom 3.0).
+  const std::vector<uint8_t> kNegDenomPayload = {
+      'M',  'M',  0,    42,   0,    0,   0,   8,   0,   1,   0x87, 0x69, 0,
+      4,    0,    0,    0,    1,    0,   0,   0,   26,  0,   0,    0,    0,
+      0,    1,    0x92, 0x7c, 0,    7,   0,   0,   0,   60,  0,    0,    0,
+      44,   0,    0,    0,    0,    'A', 'p', 'p', 'l', 'e', ' ',  'i',  'O',
+      'S',  0,    0,    1,    'M',  'M', 0,   2,   0,   33,  0,    10,   0,
+      0,    0,    1,    0,    0,    0,   44,  0,   48,  0,   10,   0,    0,
+      0,    1,    0,    0,    0,    52,  0,   0,   0,   0,   0xFF, 0xFF, 0xFF,
+      0xFE, 0xFF, 0xFF, 0xFF, 0xFF, 0,   0,   0,   0,   0,   0,    0,    1,
+  };
+  double headroom = 0.0;
+  const avifROData neg_denom = {kNegDenomPayload.data(),
+                                kNegDenomPayload.size()};
+  ASSERT_TRUE(avifGetExifAppleHeadroom(&neg_denom, &headroom));
+  EXPECT_DOUBLE_EQ(headroom, 3.0);
+
+  // Chained IFD inside Apple MakerNotes: IFD0 -> MakerNotes base at 26 ->
+  // MakerNotes IFD #1 at offset 40 (0 fields, nextIfd = 46) -> MakerNotes IFD
+  // #2 at offset 46 with tag 33 = 2/1 at base+50 (76) and tag 48 = 0/1 at
+  // base+58 (84).
+  const std::vector<uint8_t> kChainedMakerNotes = {
+      'M', 'M', 0,   42, 0, 0,  0,   8,   0, 1, 0x92, 0x7c, 0,   7,   0,   0,
+      0,   68,  0,   0,  0, 26, 0,   0,   0, 0, 'A',  'p',  'p', 'l', 'e', ' ',
+      'i', 'O', 'S', 0,  0, 1,  'M', 'M', 0, 0, 0,    0,    0,   46,  0,   2,
+      0,   33,  0,   10, 0, 0,  0,   1,   0, 0, 0,    50,   0,   48,  0,   10,
+      0,   0,   0,   1,  0, 0,  0,   58,  0, 0, 0,    0,    0,   0,   0,   2,
+      0,   0,   0,   1,  0, 0,  0,   0,   0, 0, 0,    1,
+  };
+  headroom = 0.0;
+  const avifROData chained_ro = {kChainedMakerNotes.data(),
+                                 kChainedMakerNotes.size()};
+  ASSERT_TRUE(avifGetExifAppleHeadroom(&chained_ro, &headroom));
+  EXPECT_DOUBLE_EQ(headroom, 3.0);
+}
+
+TEST(JpegTest, ExifAppleHeadroomMalformedAndBoundaryOffsets) {
+  double headroom = 0.0;
+  EXPECT_FALSE(avifGetExifAppleHeadroom(nullptr, &headroom));
+  const avifROData empty = {nullptr, 0};
+  EXPECT_FALSE(avifGetExifAppleHeadroom(&empty, nullptr));
+  EXPECT_FALSE(avifGetExifAppleHeadroom(&empty, &headroom));
+
+  // Out-of-bounds IFD0 offset.
+  const uint8_t kBadIfdOffset[] = {'M', 'M', 0, 42, 0xFF, 0xFF, 0xFF, 0xFF};
+  const avifROData bad_ifd = {kBadIfdOffset, sizeof(kBadIfdOffset)};
+  EXPECT_FALSE(avifGetExifAppleHeadroom(&bad_ifd, &headroom));
+
+  // Apple MakerNotes tag 33 with denominator == 0 must be rejected cleanly.
+  const std::vector<uint8_t> kZeroDenom = {
+      'M',  'M',  0,   42,  0,   0,   0,   8,   0,   1,   0x87, 0x69, 0, 4,
+      0,    0,    0,   1,   0,   0,   0,   26,  0,   0,   0,    0,    0, 1,
+      0x92, 0x7c, 0,   7,   0,   0,   0,   48,  0,   0,   0,    44,   0, 0,
+      0,    0,    'A', 'p', 'p', 'l', 'e', ' ', 'i', 'O', 'S',  0,    0, 1,
+      'M',  'M',  0,   1,   0,   33,  0,   10,  0,   0,   0,    1,    0, 0,
+      0,    32,   0,   0,   0,   0,   0,   0,   0,   1,   0,    0,    0, 0,
+  };
+  const avifROData zero_denom = {kZeroDenom.data(), kZeroDenom.size()};
+  EXPECT_FALSE(avifGetExifAppleHeadroom(&zero_denom, &headroom));
+
+  // Apple MakerNotes tag 33 with tagData = UINT32_MAX (out-of-bounds).
+  std::vector<uint8_t> oob_tag_data = kZeroDenom;
+  oob_tag_data[68] = 0xFF;
+  oob_tag_data[69] = 0xFF;
+  oob_tag_data[70] = 0xFF;
+  oob_tag_data[71] = 0xFF;
+  const avifROData oob_ro = {oob_tag_data.data(), oob_tag_data.size()};
+  EXPECT_FALSE(avifGetExifAppleHeadroom(&oob_ro, &headroom));
+}
+
+TEST(JpegTest, ParseXMPNonFiniteValues) {
+  for (const char* bad_val : {"nan", "NaN", "inf", "-inf", "Infinity"}) {
+    const std::string iso_xmp = std::string(R"(
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about=""
+      xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"
+      hdrgm:Version="1.0"
+      hdrgm:GainMapMax=")") + bad_val +
+                                R"(">
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>)";
+    GainMapPtr gain_map(avifGainMapCreate());
+    avifBool is_apple_gain_map = AVIF_FALSE;
+    EXPECT_FALSE(avifJPEGParseGainMapXMP(
+        reinterpret_cast<const uint8_t*>(iso_xmp.data()), iso_xmp.size(),
+        gain_map.get(), &is_apple_gain_map))
+        << "Accepted non-finite ISO gain map value: " << bad_val;
+
+    const std::string apple_xmp = std::string(R"(
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about=""
+      xmlns:HDRGainMap="http://ns.apple.com/HDRGainMap/1.0/"
+      HDRGainMap:HDRGainMapVersion="131072"
+      HDRGainMap:HDRGainMapHeadroom=")") +
+                                  bad_val + R"(">
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>)";
+    EXPECT_FALSE(avifJPEGParseGainMapXMP(
+        reinterpret_cast<const uint8_t*>(apple_xmp.data()), apple_xmp.size(),
+        gain_map.get(), &is_apple_gain_map))
+        << "Accepted non-finite Apple gain map value: " << bad_val;
+  }
+}
+
+TEST(JpegTest, MalformedMpfSegmentOffsets) {
+  // Write a tiny valid baseline JPEG whose primary image carries gain-map XMP,
+  // then inject an APP2 MPF segment immediately after SOI (mpfSegmentOffset =
+  // 10) with MPEntry 1 imageDataOffset = (uint32_t)(0 - 10) = 0xFFFFFFF6.
+  // With unchecked uint32_t addition, imageDataOffset + mpfSegmentOffset wraps
+  // to 0 and mis-decodes the primary JPEG as its own gain map.
+  ImagePtr src =
+      testutil::CreateImage(/*width=*/4, /*height=*/4, /*depth=*/8,
+                            AVIF_PIXEL_FORMAT_YUV444, AVIF_PLANES_YUV);
+  ASSERT_NE(src, nullptr);
+  testutil::FillImagePlain(src.get(),
+                           std::array<uint32_t, 4>{128, 128, 128, 255}.data());
+  const std::string gain_map_xmp = R"(
+<x:xmpmeta xmlns:x="adobe:ns:meta/">
+  <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+    <rdf:Description rdf:about=""
+      xmlns:hdrgm="http://ns.adobe.com/hdr-gain-map/1.0/"
+      hdrgm:Version="1.0">
+    </rdf:Description>
+  </rdf:RDF>
+</x:xmpmeta>)";
+  ASSERT_EQ(
+      avifImageSetMetadataXMP(
+          src.get(), reinterpret_cast<const uint8_t*>(gain_map_xmp.data()),
+          gain_map_xmp.size()),
+      AVIF_RESULT_OK);
+
+  const std::string base_path = testing::TempDir() + "mpf_base.jpg";
+  ASSERT_TRUE(avifJPEGWrite(base_path.c_str(), src.get(), /*jpegQuality=*/90,
+                            AVIF_CHROMA_UPSAMPLING_AUTOMATIC));
+
+  std::ifstream in(base_path, std::ios::binary);
+  ASSERT_TRUE(in.good());
+  const std::vector<uint8_t> base_bytes((std::istreambuf_iterator<char>(in)),
+                                        std::istreambuf_iterator<char>());
+  ASSERT_GE(base_bytes.size(), 2u);
+  ASSERT_EQ(base_bytes[0], 0xFFu);
+  ASSERT_EQ(base_bytes[1], 0xD8u);
+
+  // Build an APP2 MPF segment immediately after SOI so mpfSegmentOffset = 10
+  // (2 SOI + 2 APP2 + 2 length + 4 "MPF\0"). MPEntry 1 uses
+  // imageDataOffset = 0xFFFFFFF6 so uint32_t(10 + 0xFFFFFFF6) == 0.
+  const std::vector<uint8_t> mpf_payload = {
+      'M',  'P',  'F',  0,    'M', 'M', 0,  42, 0, 0,   0,   8,   0,
+      3,    0xB0, 0x00, 0,    7,   0,   0,  0,  4, '0', '1', '0', '0',
+      0xB0, 0x01, 0,    4,    0,   0,   0,  1,  0, 0,   0,   2,   0xB0,
+      0x02, 0,    7,    0,    0,   0,   32, 0,  0, 0,   50,  0,   0,
+      0,    0,    0,    0,    0,   0,   0,  0,  0, 100, 0,   0,   0,
+      0,    0,    0,    0,    0,   0,   0,  0,  0, 0,   0,   0,   100,
+      0xFF, 0xFF, 0xFF, 0xF6, 0,   0,   0,  0,
+  };
+  const uint16_t seg_len = static_cast<uint16_t>(mpf_payload.size() + 2);
+
+  std::vector<uint8_t> patched;
+  patched.push_back(0xFF);
+  patched.push_back(0xD8);
+  patched.push_back(0xFF);
+  patched.push_back(0xE2);  // APP2
+  patched.push_back(static_cast<uint8_t>(seg_len >> 8));
+  patched.push_back(static_cast<uint8_t>(seg_len & 0xFF));
+  patched.insert(patched.end(), mpf_payload.begin(), mpf_payload.end());
+  patched.insert(patched.end(), base_bytes.begin() + 2, base_bytes.end());
+
+  const std::string bad_mpf_path = testing::TempDir() + "mpf_overflow.jpg";
+  std::ofstream out(bad_mpf_path, std::ios::binary);
+  out.write(reinterpret_cast<const char*>(patched.data()),
+            static_cast<std::streamsize>(patched.size()));
+  out.close();
+
+  // Base image must decode cleanly and NOT wrap around to attach itself as a
+  // gain map.
+  ImagePtr decoded(avifImageCreateEmpty());
+  ASSERT_NE(decoded, nullptr);
+  EXPECT_TRUE(avifJPEGRead(
+      bad_mpf_path.c_str(), decoded.get(), AVIF_PIXEL_FORMAT_YUV444, 8,
+      AVIF_CHROMA_DOWNSAMPLING_AUTOMATIC, /*ignoreColorProfile=*/AVIF_TRUE,
+      /*ignoreExif=*/AVIF_TRUE, /*ignoreXMP=*/AVIF_FALSE,
+      /*ignoreGainMap=*/AVIF_FALSE, AVIF_DEFAULT_IMAGE_SIZE_LIMIT));
+  EXPECT_EQ(decoded->gainMap, nullptr);
+}
 
 //------------------------------------------------------------------------------
 
