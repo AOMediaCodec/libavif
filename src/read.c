@@ -1525,8 +1525,10 @@ static avifResult avifDecoderItemRead(avifDecoderItem * item,
             avifDiagnosticsPrintf(diag, "Item ID %u read has overflowing offset", item->id);
             return AVIF_RESULT_TRUNCATED_DATA;
         }
+        const size_t maxOutputSize = item->mergedExtents.size - offset;
+        const size_t readOutputSize = (partialByteCount && (partialByteCount < maxOutputSize)) ? partialByteCount : maxOutputSize;
         outData->data = item->mergedExtents.data + offset;
-        outData->size = item->mergedExtents.size - offset;
+        outData->size = readOutputSize;
         return AVIF_RESULT_OK;
     }
 
@@ -5365,7 +5367,7 @@ static avifResult avifDecoderPrepareSample(avifDecoder * decoder, avifDecodeSamp
             // or by mergedExtents; just reuse the buffer here.
             sample->data = itemContents;
             sample->ownsData = AVIF_FALSE;
-            sample->partialData = item->partialMergedExtents;
+            sample->partialData = (itemContents.size != sample->size);
         } else {
             // The data likely comes from a sample table. Pull the sample and make a copy if necessary.
 

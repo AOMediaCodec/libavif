@@ -408,6 +408,87 @@ TEST(DecodeProgressiveTest, ResetAfterExcludingColor) {
   EXPECT_EQ(decoder->progressiveState, AVIF_PROGRESSIVE_STATE_UNAVAILABLE);
 }
 
+// Regression test: after decoding all layers of a progressive image,
+// item->partialMergedExtents becomes AVIF_FALSE. Seeking back to layer 0 via
+// avifDecoderNthImage(0) or calling avifDecoderReset() must still honor
+// partialByteCount in avifDecoderItemRead() instead of returning all layers
+// concatenated into layer 0's sample.
+TEST(DecodeProgressiveTest, SeekBackAndResetAfterFullDecode) {
+  if (!testutil::Av1DecoderAvailable()) {
+    GTEST_SKIP() << "AV1 Codec unavailable, skip test.";
+  }
+
+  for (const std::string file_name :
+       {"draw_points_idat_progressive.avif",
+        "draw_points_idat_progressive_metasize0.avif"}) {
+    SCOPED_TRACE(file_name);
+
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    decoder->allowProgressive = AVIF_TRUE;
+    ASSERT_EQ(avifDecoderSetIOFile(
+                  decoder.get(), (std::string(data_path) + file_name).c_str()),
+              AVIF_RESULT_OK);
+    ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+    ASSERT_EQ(decoder->progressiveState, AVIF_PROGRESSIVE_STATE_ACTIVE);
+    ASSERT_EQ(decoder->imageCount, 2);
+
+    // First pass: capture layer 0 and layer 1.
+    ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+    ImagePtr layer0(avifImageCreateEmpty());
+    ASSERT_NE(layer0, nullptr);
+    ASSERT_EQ(avifImageCopy(layer0.get(), decoder->image, AVIF_PLANES_ALL),
+              AVIF_RESULT_OK);
+
+    ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+    ImagePtr layer1(avifImageCreateEmpty());
+    ASSERT_NE(layer1, nullptr);
+    ASSERT_EQ(avifImageCopy(layer1.get(), decoder->image, AVIF_PLANES_ALL),
+              AVIF_RESULT_OK);
+
+    // Seek back to layer 0 via avifDecoderNthImage(0), then decode layer 1.
+    EXPECT_EQ(avifDecoderNthImage(decoder.get(), 0), AVIF_RESULT_OK);
+    EXPECT_TRUE(testutil::AreImagesEqual(*decoder->image, *layer0));
+    EXPECT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_TRUE(testutil::AreImagesEqual(*decoder->image, *layer1));
+
+    // Reset and decode both layers again.
+    ASSERT_EQ(avifDecoderReset(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_TRUE(testutil::AreImagesEqual(*decoder->image, *layer0));
+    EXPECT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_TRUE(testutil::AreImagesEqual(*decoder->image, *layer1));
+  }
+}
+
+// Verify that resetting a fully decoded image without a 'colr' box (which
+// performs a 64-byte partial CICP harvest in avifDecoderReset()) still marks
+// sample->partialData so the subsequent avifDecoderNextImage() reads the full
+// sample instead of only the harvested 64 bytes.
+TEST(DecodeProgressiveTest, ResetAfterFullDecodeWithCicpHarvest) {
+  if (!testutil::Av1DecoderAvailable()) {
+    GTEST_SKIP() << "AV1 Codec unavailable, skip test.";
+  }
+
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  decoder->strictFlags = AVIF_STRICT_DISABLED;
+  ASSERT_EQ(avifDecoderSetIOFile(
+                decoder.get(),
+                (std::string(data_path) + "alpha_noispe.avif").c_str()),
+            AVIF_RESULT_OK);
+  ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+  ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+  ImagePtr first(avifImageCreateEmpty());
+  ASSERT_NE(first, nullptr);
+  ASSERT_EQ(avifImageCopy(first.get(), decoder->image, AVIF_PLANES_ALL),
+            AVIF_RESULT_OK);
+
+  ASSERT_EQ(avifDecoderReset(decoder.get()), AVIF_RESULT_OK);
+  ASSERT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+  EXPECT_TRUE(testutil::AreImagesEqual(*decoder->image, *first));
+}
+
 }  // namespace
 }  // namespace avif
 
