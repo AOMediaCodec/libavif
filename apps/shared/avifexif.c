@@ -44,6 +44,9 @@ uint8_t avifImageGetExifOrientationFromIrotImir(const avifImage * image)
 
 avifResult avifSetExifOrientation(avifRWData * exif, uint8_t orientation)
 {
+    if (!exif) {
+        return AVIF_RESULT_INVALID_ARGUMENT;
+    }
     size_t offset;
     const avifResult result = avifGetExifOrientationOffset(exif->data, exif->size, &offset);
     if (result != AVIF_RESULT_OK) {

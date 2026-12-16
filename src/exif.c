@@ -3,20 +3,30 @@
 
 #include "avif/internal.h"
 
+#include <assert.h>
 #include <stdint.h>
 #include <string.h>
 
 avifResult avifGetExifTiffHeaderOffset(const uint8_t * exif, size_t exifSize, size_t * offset)
 {
+    if (!offset) {
+        return AVIF_RESULT_INVALID_ARGUMENT;
+    }
+    *offset = 0;
+    if (!exif || exifSize < 4) {
+        return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+    }
+
     const uint8_t tiffHeaderBE[4] = { 'M', 'M', 0, 42 };
     const uint8_t tiffHeaderLE[4] = { 'I', 'I', 42, 0 };
-    exifSize = AVIF_MIN(exifSize, UINT32_MAX);
-    for (*offset = 0; *offset + 4 <= exifSize; ++*offset) {
+    const size_t maxOffset = AVIF_MIN(exifSize, (size_t)UINT32_MAX) - 4;
+    for (*offset = 0; *offset <= maxOffset; ++*offset) {
         if (!memcmp(&exif[*offset], tiffHeaderBE, 4) || !memcmp(&exif[*offset], tiffHeaderLE, 4)) {
             return AVIF_RESULT_OK;
         }
     }
     // Couldn't find the TIFF header
+    *offset = 0;
     return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
 }
 
@@ -30,15 +40,23 @@ avifResult avifGetExifOrientationOffset(const uint8_t * exif, size_t exifSize, s
         return result;
     }
 
-    avifROData raw = { exif + *offset, exifSize - *offset };
-    const avifBool littleEndian = (raw.data[0] == 'I');
+    const size_t tiffHeaderOffset = *offset;
+    avifROData raw = { exif + tiffHeaderOffset, exifSize - tiffHeaderOffset };
     avifROStream stream;
     avifROStreamStart(&stream, &raw, NULL, NULL);
 
     // TIFF Header
+    uint8_t tiffHeader[4];
     uint32_t offsetTo0thIfd;
-    if (!avifROStreamSkip(&stream, 4) || // Skip tiffHeaderBE or tiffHeaderLE.
-        !avifROStreamReadU32Endianness(&stream, &offsetTo0thIfd, littleEndian)) {
+    if (!avifROStreamRead(&stream, tiffHeader, sizeof(tiffHeader))) {
+        return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+    }
+    const avifBool littleEndian = (tiffHeader[0] == 'I');
+    if (!avifROStreamReadU32Endianness(&stream, &offsetTo0thIfd, littleEndian)) {
+        return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+    }
+    // The 8-byte TIFF header occupies offsets [0, 8), so the 0th IFD cannot overlap it or exceed the payload.
+    if (offsetTo0thIfd < 8 || offsetTo0thIfd > raw.size) {
         return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
     }
 
@@ -64,7 +82,12 @@ avifResult avifGetExifOrientationOffset(const uint8_t * exif, size_t exifSize, s
             // the most meaningful byte of firstHalfOfValueOffset is 0.
             if (firstHalfOfValueOffset >= 1 && firstHalfOfValueOffset <= 8) {
                 // Offset to the least meaningful byte of firstHalfOfValueOffset.
-                *offset += avifROStreamOffset(&stream) - (littleEndian ? 4 : 3);
+                const size_t streamOffset = avifROStreamOffset(&stream);
+                const size_t valueBackOffset = littleEndian ? 4 : 3;
+                assert(streamOffset >= valueBackOffset);
+                const size_t relativeOffset = streamOffset - valueBackOffset;
+                assert(relativeOffset < raw.size);
+                *offset = tiffHeaderOffset + relativeOffset;
                 return AVIF_RESULT_OK;
             }
         }
@@ -77,7 +100,10 @@ avifResult avifGetExifOrientationOffset(const uint8_t * exif, size_t exifSize, s
 
 avifResult avifImageExtractExifOrientationToIrotImir(avifImage * image)
 {
-    const avifTransformFlags otherFlags = image->transformFlags & ~(AVIF_TRANSFORM_IROT | AVIF_TRANSFORM_IMIR);
+    if (!image) {
+        return AVIF_RESULT_INVALID_ARGUMENT;
+    }
+    const avifTransformFlags otherFlags = image->transformFlags & ~(avifTransformFlags)(AVIF_TRANSFORM_IROT | AVIF_TRANSFORM_IMIR);
     size_t offset;
     const avifResult result = avifGetExifOrientationOffset(image->exif.data, image->exif.size, &offset);
     if (result != AVIF_RESULT_OK) {
