@@ -3129,6 +3129,7 @@ static avifResult avifParseItemPropertyAssociation(avifMeta * meta, const uint8_
         }
         item->ipmaSeen = AVIF_TRUE;
 
+        size_t lastTransformIndex = 0;
         uint8_t associationCount;
         AVIF_CHECKERR(avifROStreamRead(&s, &associationCount, 1), AVIF_RESULT_BMFF_PARSE_FAILED);
         for (uint8_t associationIndex = 0; associationIndex < associationCount; ++associationIndex) {
@@ -3183,6 +3184,26 @@ static avifResult avifParseItemPropertyAssociation(avifMeta * meta, const uint8_
                                                   itemID,
                                                   nonessentialTypes[i]);
                             return AVIF_RESULT_BMFF_PARSE_FAILED;
+                        }
+                    }
+
+                    // HEIF 6.5.11 requires lsel before any transform. MIAF 7.3.6.7
+                    // requires clean aperture, rotation, then mirroring. These
+                    // properties are all essential (see below). Check association
+                    // order, which may differ from the order of boxes in ipco.
+                    static const char * const orderedTypes[] = { "lsel", "clap", "irot", "imir" };
+                    for (size_t i = 0; i < sizeof(orderedTypes) / sizeof(orderedTypes[0]); ++i) {
+                        if (!memcmp(srcProp->type, orderedTypes[i], 4)) {
+                            if (i < lastTransformIndex) {
+                                avifDiagnosticsPrintf(diag,
+                                                      "Item ID [%u] has a %s property after %s",
+                                                      itemID,
+                                                      orderedTypes[i],
+                                                      orderedTypes[lastTransformIndex]);
+                                return AVIF_RESULT_BMFF_PARSE_FAILED;
+                            }
+                            lastTransformIndex = i;
+                            break;
                         }
                     }
                 } else {
