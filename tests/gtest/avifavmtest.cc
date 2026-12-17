@@ -173,6 +173,18 @@ TEST(AvmTest, Av2SequenceHeaderAndCiParsing) {
   avifROData ro_conf = {conflicting_sh.data(), conflicting_sh.size()};
   EXPECT_FALSE(avifSequenceHeaderParse(&hdr, &ro_conf, AVIF_CODEC_TYPE_AV2));
 
+  // Repeated Sequence Header OBU with identical payload but different OBU
+  // header (obu_tlayer_id = 1) must be rejected.
+  std::vector<uint8_t> diff_header_sh(std::begin(sh_obu), std::end(sh_obu));
+  std::vector<uint8_t> sh_tlayer1(std::begin(sh_obu), std::end(sh_obu));
+  sh_tlayer1[1] |= 0x01;  // Set obu_tlayer_id = 1 in first OBU header byte.
+  diff_header_sh.insert(diff_header_sh.end(), sh_tlayer1.begin(),
+                        sh_tlayer1.end());
+  hdr = {};
+  avifROData ro_diff_hdr = {diff_header_sh.data(), diff_header_sh.size()};
+  EXPECT_FALSE(
+      avifSequenceHeaderParse(&hdr, &ro_diff_hdr, AVIF_CODEC_TYPE_AV2));
+
   // CI OBU with mlayer_id == 1 must be ignored rather than overwriting layer 0.
   const uint8_t ci_mlayer1[] = {0x04, 0xE0, 0x20, 0x60, 0x50};
   const uint8_t ci_mlayer0[] = {0x03, 0x60, 0x70, 0x38};
