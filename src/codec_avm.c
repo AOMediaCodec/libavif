@@ -68,7 +68,7 @@ static void avmCodecDestroyInternal(avifCodec * codec)
 }
 
 // Writes a libavm error code and error detail into diagnostics.
-static void avmDiagPrintf(avifDiagnostics * diag, const char * func, const avm_codec_ctx_t * ctx)
+static void avmDiagPrintf(avifDiagnostics * diag, const char * func, avm_codec_ctx_t * ctx)
 {
     const char * error = avm_codec_error(ctx);
     const char * error_detail = avm_codec_error_detail(ctx);
