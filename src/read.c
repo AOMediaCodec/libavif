@@ -881,6 +881,13 @@ typedef struct avifMeta
     // and are then further modified/updated as new information for an item's ID is parsed.
     avifDecoderItemArray items;
 
+    // Open-addressing hash table mapping an item ID to its index in |items| plus one
+    // (zero marks an empty slot), so that finding an item by ID does not scan every
+    // item parsed so far. |itemLookupCapacity| is a power of two, or zero before the
+    // first item is created. The table is kept at most half full.
+    uint32_t * itemLookup;
+    uint32_t itemLookupCapacity;
+
     // Any ipco boxes explained above are populated into this array as a staging area, which are
     // then duplicated into the appropriate items upon encountering an item property association
     // (ipma) box.
@@ -950,6 +957,7 @@ static void avifMetaDestroy(avifMeta * meta)
         avifFree(item);
     }
     avifArrayDestroy(&meta->items);
+    avifFree(meta->itemLookup);
     avifPropertyArrayDestroy(&meta->properties);
     avifRWDataFree(&meta->idat);
     avifArrayDestroy(&meta->sampleTransformExpression);
@@ -977,17 +985,88 @@ static avifResult avifCheckItemID(const char * boxFourcc, uint32_t itemID, avifD
     return AVIF_RESULT_OK;
 }
 
+static uint32_t avifMetaItemIDHash(uint32_t itemID)
+{
+    // splitmix32-style finalizer: item IDs are often sequential, so spread
+    // them over the table instead of clustering in ID order.
+    itemID ^= itemID >> 16;
+    itemID *= 0x7feb352dU;
+    itemID ^= itemID >> 15;
+    itemID *= 0x846ca68bU;
+    itemID ^= itemID >> 16;
+    return itemID;
+}
+
+// Finds the index in meta->items of the item with the given ID, if any.
+static avifBool avifMetaFindItemIndex(const avifMeta * meta, uint32_t itemID, uint32_t * itemIndex)
+{
+    if (meta->itemLookupCapacity == 0) {
+        return AVIF_FALSE;
+    }
+    const uint32_t mask = meta->itemLookupCapacity - 1;
+    uint32_t slot = avifMetaItemIDHash(itemID) & mask;
+    while (meta->itemLookup[slot] != 0) {
+        const uint32_t index = meta->itemLookup[slot] - 1;
+        if (meta->items.item[index]->id == itemID) {
+            *itemIndex = index;
+            return AVIF_TRUE;
+        }
+        slot = (slot + 1) & mask;
+    }
+    return AVIF_FALSE;
+}
+
+// Ensures the item lookup table has room for one more item, growing and
+// rehashing it if needed. Returns AVIF_FALSE on allocation failure, in
+// which case the existing table is left unchanged.
+static avifBool avifMetaGrowItemLookup(avifMeta * meta)
+{
+    if (meta->items.count == UINT32_MAX) {
+        return AVIF_FALSE;
+    }
+    if (meta->items.count + 1 <= meta->itemLookupCapacity / 2) {
+        return AVIF_TRUE;
+    }
+    uint32_t newCapacity = meta->itemLookupCapacity ? meta->itemLookupCapacity : 16;
+    while (newCapacity / 2 < meta->items.count + 1) {
+        if (newCapacity > UINT32_MAX / 2) {
+            return AVIF_FALSE;
+        }
+        newCapacity *= 2;
+    }
+    if ((size_t)newCapacity > SIZE_MAX / sizeof(uint32_t)) {
+        return AVIF_FALSE;
+    }
+    uint32_t * newLookup = (uint32_t *)avifCalloc(newCapacity, sizeof(uint32_t));
+    if (newLookup == NULL) {
+        return AVIF_FALSE;
+    }
+    const uint32_t mask = newCapacity - 1;
+    for (uint32_t i = 0; i < meta->items.count; ++i) {
+        uint32_t slot = avifMetaItemIDHash(meta->items.item[i]->id) & mask;
+        while (newLookup[slot] != 0) {
+            slot = (slot + 1) & mask;
+        }
+        newLookup[slot] = i + 1;
+    }
+    avifFree(meta->itemLookup);
+    meta->itemLookup = newLookup;
+    meta->itemLookupCapacity = newCapacity;
+    return AVIF_TRUE;
+}
+
 static avifResult avifMetaFindOrCreateItem(avifMeta * meta, uint32_t itemID, avifDecoderItem ** item)
 {
     *item = NULL;
     AVIF_ASSERT_OR_RETURN(itemID != 0);
 
-    for (uint32_t i = 0; i < meta->items.count; ++i) {
-        if (meta->items.item[i]->id == itemID) {
-            *item = meta->items.item[i];
-            return AVIF_RESULT_OK;
-        }
+    uint32_t itemIndex;
+    if (avifMetaFindItemIndex(meta, itemID, &itemIndex)) {
+        *item = meta->items.item[itemIndex];
+        return AVIF_RESULT_OK;
     }
+
+    AVIF_CHECKERR(avifMetaGrowItemLookup(meta), AVIF_RESULT_OUT_OF_MEMORY);
 
     avifDecoderItem ** itemPtr = (avifDecoderItem **)avifArrayPush(&meta->items);
     AVIF_CHECKERR(itemPtr != NULL, AVIF_RESULT_OUT_OF_MEMORY);
@@ -1031,6 +1110,16 @@ static avifResult avifMetaFindOrCreateItem(avifMeta * meta, uint32_t itemID, avi
     }
     (*item)->id = itemID;
     (*item)->meta = meta;
+
+    // Register the new item in the lookup table. Growing above guaranteed an
+    // empty slot, and the stored value is the item index plus one, which is
+    // meta->items.count now that the item has been appended.
+    const uint32_t mask = meta->itemLookupCapacity - 1;
+    uint32_t slot = avifMetaItemIDHash(itemID) & mask;
+    while (meta->itemLookup[slot] != 0) {
+        slot = (slot + 1) & mask;
+    }
+    meta->itemLookup[slot] = meta->items.count;
     return AVIF_RESULT_OK;
 }
 
@@ -1681,14 +1770,8 @@ static avifResult avifFillDimgIdxToItemIdxArray(uint32_t * dimgIdxToItemIdx, uin
     AVIF_CHECKERR(gridItem->dimgInputs.count == numExpectedTiles, AVIF_RESULT_INVALID_IMAGE_GRID);
     for (uint32_t dimgIdx = 0; dimgIdx < numExpectedTiles; ++dimgIdx) {
         const uint32_t inputItemID = gridItem->dimgInputs.id[dimgIdx];
-        uint32_t itemIdx = UINT32_MAX;
-        for (uint32_t i = 0; i < gridItem->meta->items.count; ++i) {
-            if (gridItem->meta->items.item[i]->id == inputItemID) {
-                itemIdx = i;
-                break;
-            }
-        }
-        AVIF_CHECKERR(itemIdx != UINT32_MAX, AVIF_RESULT_INVALID_IMAGE_GRID);
+        uint32_t itemIdx;
+        AVIF_CHECKERR(avifMetaFindItemIndex(gridItem->meta, inputItemID, &itemIdx), AVIF_RESULT_INVALID_IMAGE_GRID);
         dimgIdxToItemIdx[dimgIdx] = itemIdx;
     }
     return AVIF_RESULT_OK;
@@ -5691,17 +5774,10 @@ static avifResult avifMetaFindAlphaItem(avifMeta * meta,
         result = AVIF_RESULT_DECODE_ALPHA_FAILED;
     } else {
         uint32_t newItemID = 0;
-        avifBool isUsed;
+        uint32_t unusedItemIndex;
         do {
             ++newItemID;
-            isUsed = AVIF_FALSE;
-            for (uint32_t i = 0; i < meta->items.count; ++i) {
-                if (meta->items.item[i]->id == newItemID) {
-                    isUsed = AVIF_TRUE;
-                    break;
-                }
-            }
-        } while (isUsed && newItemID != 0);
+        } while (newItemID != 0 && avifMetaFindItemIndex(meta, newItemID, &unusedItemIndex));
         result = avifMetaFindOrCreateItem(meta, newItemID, alphaItem); // Create new empty item.
     }
     if (result != AVIF_RESULT_OK) {
