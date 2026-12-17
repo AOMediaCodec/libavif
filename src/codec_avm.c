@@ -16,6 +16,8 @@
 
 #define TWO_LAYER_ALL_INTRA_QUALITY_THRESHOLD 10
 
+AVIF_ARRAY_DECLARE(avmRetainedOptionValues, char *, values);
+
 struct avifCodecInternal
 {
     avifBool decoderInitialized;
@@ -32,7 +34,17 @@ struct avifCodecInternal
     // avifEncoderSetCodecSpecificOption(encoder, "tune", value) call.
     avifBool tuningSet;
     uint32_t currentLayer;
+    // Keeps option value strings alive when libavm retains raw pointers (e.g. film-grain-table).
+    avmRetainedOptionValues retainedOptionValues;
 };
+
+static void avmFreeRetainedOptionValues(struct avifCodecInternal * internal)
+{
+    for (uint32_t i = 0; i < internal->retainedOptionValues.count; ++i) {
+        avifFree(internal->retainedOptionValues.values[i]);
+    }
+    avifArrayDestroy(&internal->retainedOptionValues);
+}
 
 static void avmCodecDestroy(avm_codec_ctx_t * ctx)
 {
@@ -51,6 +63,7 @@ static void avmCodecDestroyInternal(avifCodec * codec)
         avmCodecDestroy(&codec->internal->encoder);
     }
 
+    avmFreeRetainedOptionValues(codec->internal);
     avifFree(codec->internal);
 }
 
@@ -349,7 +362,7 @@ AVIF_NODISCARD static avifBool avifProcessAVMOptionsPreInit(avifCodec * codec, a
     return AVIF_TRUE;
 }
 
-AVIF_NODISCARD static avifBool avifProcessAVMOptionsPostInit(avifCodec * codec, avifBool alpha)
+static avifResult avifProcessAVMOptionsPostInit(avifCodec * codec, avifBool alpha)
 {
     for (uint32_t i = 0; i < codec->csOptions->count; ++i) {
         const avifCodecSpecificOption * entry = &codec->csOptions->entries[i];
@@ -377,20 +390,39 @@ AVIF_NODISCARD static avifBool avifProcessAVMOptionsPostInit(avifCodec * codec, 
         } else if (!strncmp(key, shortPrefix, shortPrefixLen)) {
             key += shortPrefixLen;
         }
-        if (avm_codec_set_option(&codec->internal->encoder, key, entry->value) != AVM_CODEC_OK) {
+        if (strchr(key, '=') != NULL) {
+            return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
+        }
+        if (codec->internal->retainedOptionValues.elementSize == 0 &&
+            !avifArrayCreate(&codec->internal->retainedOptionValues, sizeof(char *), 4)) {
+            return AVIF_RESULT_OUT_OF_MEMORY;
+        }
+        const size_t valueLen = strlen(entry->value);
+        char * retainedValue = (char *)avifAlloc(valueLen + 1);
+        AVIF_CHECKERR(retainedValue != NULL, AVIF_RESULT_OUT_OF_MEMORY);
+        memcpy(retainedValue, entry->value, valueLen + 1);
+        char ** slot = (char **)avifArrayPush(&codec->internal->retainedOptionValues);
+        if (!slot) {
+            avifFree(retainedValue);
+            return AVIF_RESULT_OUT_OF_MEMORY;
+        }
+        *slot = retainedValue;
+        if (avm_codec_set_option(&codec->internal->encoder, key, retainedValue) != AVM_CODEC_OK) {
             avifDiagnosticsPrintf(codec->diag,
                                   "avm_codec_set_option(\"%s\", \"%s\") failed: %s: %s",
                                   key,
                                   entry->value,
                                   avm_codec_error(&codec->internal->encoder),
                                   avm_codec_error_detail(&codec->internal->encoder));
-            return AVIF_FALSE;
+            avifArrayPop(&codec->internal->retainedOptionValues);
+            avifFree(retainedValue);
+            return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
         if (!strcmp(key, "tune")) {
             codec->internal->tuningSet = AVIF_TRUE;
         }
     }
-    return AVIF_TRUE;
+    return AVIF_RESULT_OK;
 }
 
 struct avmScalingModeMapList
@@ -729,9 +761,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             avm_codec_set_option(&codec->internal->encoder, "enable-uneven-4way-partitions", "0") != AVM_CODEC_OK) {
             return AVIF_RESULT_UNKNOWN_ERROR;
         }
-        if (!avifProcessAVMOptionsPostInit(codec, alpha)) {
-            return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
-        }
+        AVIF_CHECKRES(avifProcessAVMOptionsPostInit(codec, alpha));
         if (!codec->internal->tuningSet) {
             AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AVME_SET_TUNING, AVM_TUNE_SSIM, AVIF_RESULT_UNKNOWN_ERROR);
         }
@@ -803,9 +833,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_LOSSLESS, lossless, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_CODEC_SPECIFIC) {
-            if (!avifProcessAVMOptionsPostInit(codec, alpha)) {
-                return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
-            }
+            AVIF_CHECKRES(avifProcessAVMOptionsPostInit(codec, alpha));
         }
     }
 
@@ -1028,6 +1056,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         }
         avmCodecDestroy(&codec->internal->encoder);
         codec->internal->encoderInitialized = AVIF_FALSE;
+        avmFreeRetainedOptionValues(codec->internal);
     }
     if (encoder->extraLayerCount > 0) {
         ++codec->internal->currentLayer;
