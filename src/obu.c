@@ -663,8 +663,8 @@ static avifBool av1SequenceHeaderParse(avifSequenceHeader * header, const avifRO
 static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifROData * sample)
 {
     avifBool sequenceHeaderFound = AVIF_FALSE;
-    const uint8_t * firstSeqHdrPayload = NULL;
-    uint32_t firstSeqHdrPayloadSize = 0;
+    const uint8_t * firstSeqHdrBytes = NULL;
+    uint32_t firstSeqHdrSize = 0;
     avifROData obus = *sample;
 
     // Find the Sequence Header OBU, and the Content Interpretation OBU (mlayer_id == 0) if any.
@@ -701,10 +701,10 @@ static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifRO
         }
 
         if (obuType == OBU_SEQUENCE_HEADER) {
+            const uint8_t * obuBytes = obus.data + (initBytePos - obuHeaderSize);
             if (sequenceHeaderFound) {
                 // AV2 section 7.5 allows repeated byte-identical Sequence Header OBUs within a CVS.
-                if (obuPayloadSize != firstSeqHdrPayloadSize ||
-                    (obuPayloadSize > 0 && memcmp(firstSeqHdrPayload, obus.data + initBytePos, obuPayloadSize) != 0)) {
+                if (obuSize != firstSeqHdrSize || memcmp(firstSeqHdrBytes, obuBytes, obuSize) != 0) {
                     return AVIF_FALSE;
                 }
             } else {
@@ -713,8 +713,8 @@ static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifRO
                 if (!parseAV2SequenceHeader(&seqHdrBits, header)) {
                     return AVIF_FALSE;
                 }
-                firstSeqHdrPayload = obus.data + initBytePos;
-                firstSeqHdrPayloadSize = obuPayloadSize;
+                firstSeqHdrBytes = obuBytes;
+                firstSeqHdrSize = obuSize;
                 sequenceHeaderFound = AVIF_TRUE;
             }
         } else if (obuType == OBU_CONTENT_INTERPRETATION) { // optional
