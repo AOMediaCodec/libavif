@@ -227,7 +227,56 @@ TEST(AvmTest, Av2SequenceHeaderAndCiParsing) {
 TEST(AvmTest, CodecSpecificOptionOverride) {
   ImagePtr image = testutil::CreateImage(
       /*width=*/16, /*height=*/16, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420,
-      AVIF_PLANES_YUV);
+      AVIF_PLANES_YUV, AVIF_RANGE_FULL);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  // Use speed 1 (< 2) so libavm does not unconditionally disable extended/4-way
+  // partitions.
+  EncoderPtr default_encoder(avifEncoderCreate());
+  ASSERT_NE(default_encoder, nullptr);
+  default_encoder->codecChoice = AVIF_CODEC_CHOICE_AVM;
+  default_encoder->speed = 1;
+  testutil::AvifRwData encoded_default;
+  ASSERT_EQ(
+      avifEncoderWrite(default_encoder.get(), image.get(), &encoded_default),
+      AVIF_RESULT_OK);
+  ASSERT_GT(encoded_default.size, 0u);
+
+  EncoderPtr override_encoder(avifEncoderCreate());
+  ASSERT_NE(override_encoder, nullptr);
+  override_encoder->codecChoice = AVIF_CODEC_CHOICE_AVM;
+  override_encoder->speed = 1;
+  ASSERT_EQ(avifEncoderSetCodecSpecificOption(override_encoder.get(),
+                                              "enable-ext-partitions", "1"),
+            AVIF_RESULT_OK);
+  ASSERT_EQ(avifEncoderSetCodecSpecificOption(
+                override_encoder.get(), "enable-uneven-4way-partitions", "1"),
+            AVIF_RESULT_OK);
+  testutil::AvifRwData encoded_override;
+  ASSERT_EQ(
+      avifEncoderWrite(override_encoder.get(), image.get(), &encoded_override),
+      AVIF_RESULT_OK);
+  ASSERT_GT(encoded_override.size, 0u);
+  EXPECT_NE(
+      std::vector<uint8_t>(encoded_default.data,
+                           encoded_default.data + encoded_default.size),
+      std::vector<uint8_t>(encoded_override.data,
+                           encoded_override.data + encoded_override.size));
+
+  ImagePtr decoded(avifImageCreateEmpty());
+  ASSERT_NE(decoded, nullptr);
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  ASSERT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(),
+                                  encoded_override.data, encoded_override.size),
+            AVIF_RESULT_OK);
+}
+
+TEST(AvmTest, CodecSpecificOptionRejectsEqualsInKey) {
+  ImagePtr image = testutil::CreateImage(
+      /*width=*/16, /*height=*/16, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420,
+      AVIF_PLANES_YUV, AVIF_RANGE_FULL);
   ASSERT_NE(image, nullptr);
   testutil::FillImageGradient(image.get());
 
@@ -235,20 +284,11 @@ TEST(AvmTest, CodecSpecificOptionOverride) {
   ASSERT_NE(encoder, nullptr);
   encoder->codecChoice = AVIF_CODEC_CHOICE_AVM;
   encoder->speed = 9;
-  ASSERT_EQ(avifEncoderSetCodecSpecificOption(encoder.get(),
-                                              "enable-ext-partitions", "1"),
+  ASSERT_EQ(avifEncoderSetCodecSpecificOption(encoder.get(), "tune=ssim", "1"),
             AVIF_RESULT_OK);
   testutil::AvifRwData encoded;
-  ASSERT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
-            AVIF_RESULT_OK);
-
-  ImagePtr decoded(avifImageCreateEmpty());
-  ASSERT_NE(decoded, nullptr);
-  DecoderPtr decoder(avifDecoderCreate());
-  ASSERT_NE(decoder, nullptr);
-  ASSERT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
-                                  encoded.size),
-            AVIF_RESULT_OK);
+  EXPECT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
+            AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION);
 }
 
 // 10-bit quality=100 must enable AV2 lossless mode (min_qp = -48), and lossy
