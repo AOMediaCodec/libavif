@@ -1659,16 +1659,18 @@ static avifResult avifDecoderItemRead(avifDecoderItem * item,
     return AVIF_RESULT_OK;
 }
 
-// Returns the avifCodecType of the first tile of the gridItem.
+// Returns the avifCodecType of the first tile (in 'dimg' order) of gridItem.
+// Precondition: gridItem->dimgInputs.count > 0 (verified by the caller, avifDecoderItemReadAndParse()).
 static avifCodecType avifDecoderItemGetGridCodecType(const avifDecoderItem * gridItem)
 {
+    assert(gridItem->dimgInputs.count > 0);
     for (uint32_t i = 0; i < gridItem->meta->items.count; ++i) {
         avifDecoderItem * item = gridItem->meta->items.item[i];
-        const avifCodecType tileCodecType = avifGetCodecType(item->type);
-        if (avifIsDimgInput(gridItem, item->id, NULL) && (tileCodecType != AVIF_CODEC_TYPE_UNKNOWN)) {
-            return tileCodecType;
+        if (item->id == gridItem->dimgInputs.id[0]) {
+            return avifGetCodecType(item->type);
         }
     }
+    assert(AVIF_FALSE);
     return AVIF_CODEC_TYPE_UNKNOWN;
 }
 
@@ -2397,20 +2399,24 @@ static avifResult avifParseSampleTransformImageBox(const uint8_t * raw,
     return AVIF_RESULT_OK;
 }
 
+// Precondition: item must have passed avifDecoderItemReadAndParse() (so if item is a grid,
+// item->dimgInputs.count > 0 and its first cell in 'dimg' order has a known codec type).
 static const avifProperty * avifDecoderItemCodecConfigOrFirstCellCodecConfig(const avifDecoderItem * item)
 {
     if (!memcmp(item->type, "grid", 4)) {
-        // In case of a grid, return the codec configuration property of the first cell.
+        // In case of a grid, return the codec configuration property of the first cell (in 'dimg' order).
         // avifDecoderAdoptGridTileCodecType() copies that property from the first cell to the grid item anyway.
+        assert(item->dimgInputs.count > 0);
         for (uint32_t i = 0; i < item->meta->items.count; ++i) {
             avifDecoderItem * inputImageItem = item->meta->items.item[i];
-            if (avifIsDimgInput(item, inputImageItem->id, NULL)) {
+            if (inputImageItem->id == item->dimgInputs.id[0]) {
                 return avifPropertyArrayFind(&inputImageItem->properties,
                                              avifGetConfigurationPropertyName(avifGetCodecType(inputImageItem->type)));
             }
         }
         // The number of tiles was verified in avifDecoderItemReadAndParse().
         assert(AVIF_FALSE);
+        return NULL;
     }
     return avifPropertyArrayFind(&item->properties, avifGetConfigurationPropertyName(avifGetCodecType(item->type)));
 }
@@ -2559,7 +2565,10 @@ static avifResult avifDecoderItemReadAndParse(const avifDecoder * decoder,
             AVIF_ASSERT_OR_RETURN(grid->rows > 0 && grid->columns > 0);
         }
         *codecType = avifDecoderItemGetGridCodecType(item);
-        AVIF_CHECKERR(*codecType != AVIF_CODEC_TYPE_UNKNOWN, AVIF_RESULT_INVALID_IMAGE_GRID);
+        if (*codecType == AVIF_CODEC_TYPE_UNKNOWN) {
+            avifDiagnosticsPrintf(decoder->data->diag, "Grid image item ID %u has an invalid or unknown tile codec type", item->id);
+            return AVIF_RESULT_INVALID_IMAGE_GRID;
+        }
     } else {
         *codecType = avifGetCodecType(item->type);
         AVIF_ASSERT_OR_RETURN(*codecType != AVIF_CODEC_TYPE_UNKNOWN);
