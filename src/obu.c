@@ -122,8 +122,10 @@ static uint32_t avifBitsReadVLC(avifBits * const bits)
 {
     int numBits = 0;
     while (!avifBitsRead(bits, 1))
-        if (++numBits == 32)
+        if (++numBits == 32) {
+            bits->error = 1;
             return 0xFFFFFFFFU;
+        }
     return numBits ? ((1U << numBits) - 1) + avifBitsRead(bits, numBits) : 0;
 }
 
@@ -131,6 +133,10 @@ static uint32_t avifBitsReadVLC(avifBits * const bits)
 // Rice-Golomb coding with parameter n.
 static uint32_t avifBitsReadRG(avifBits * const bits, const uint32_t n)
 {
+    if (n > 27) {
+        bits->error = 1;
+        return 0xFFFFFFFFU;
+    }
     for (uint32_t q = 0; q < 32; q++) {
         const uint32_t rgBit = avifBitsRead(bits, 1);
         if (rgBit == 0) {
@@ -138,6 +144,7 @@ static uint32_t avifBitsReadRG(avifBits * const bits, const uint32_t n)
             return (q << n) + remainder;
         }
     }
+    bits->error = 1;
     return 0xFFFFFFFFU;
 }
 #endif // defined(AVIF_CODEC_AVM)
@@ -527,18 +534,17 @@ static avifBool parseAV2SequenceHeader(avifBits * bits, avifSequenceHeader * hea
 // See av2_read_content_interpretation_obu() in av2/decoder/obu_ci.c.
 static avifBool parseAV2ContentInterpretation(avifBits * bits, avifSequenceHeader * header)
 {
-    avifBitsRead(bits, 2);                                              // ci_scan_type_idc
+    const uint32_t scanTypeIdc = avifBitsRead(bits, 2);                 // ci_scan_type_idc
     const uint32_t colorDescriptionPresent = avifBitsRead(bits, 1);     // ci_color_description_present_flag
     const uint32_t chromaSamplePositionPresent = avifBitsRead(bits, 1); // ci_chroma_sample_position_present_flag
     avifBitsRead(bits, 1);                                              // ci_aspect_ratio_info_present_flag
     avifBitsRead(bits, 1);                                              // ci_timing_info_present_flag
-    avifBitsRead(bits, 1);                                              // ci_extension_present_flag
-    avifBitsRead(bits, 1);                                              // reserved_bit
+    avifBitsRead(bits, 2);                                              // ci_reserved_2bit
 
     if (colorDescriptionPresent) {
         // Override the default CICP values.
         const uint32_t colorDescriptionIdc = avifBitsReadRG(bits, 2); // color_description_idc
-        if (colorDescriptionIdc == 0xFFFFFFFFU) {
+        if (bits->error || colorDescriptionIdc > 127) {
             return AVIF_FALSE;
         }
         if (colorDescriptionIdc == 0) {
@@ -583,8 +589,17 @@ static avifBool parseAV2ContentInterpretation(avifBits * bits, avifSequenceHeade
     }
 
     if (chromaSamplePositionPresent) {
-        const uint32_t chromaSamplePosition = avifBitsReadVLC(bits); // ci_chroma_sample_position_0
-        header->chromaSamplePosition = av2ChromaSamplePositionToAv1ChromaSamplePosition(chromaSamplePosition);
+        const uint32_t chromaSamplePositionTop = avifBitsReadVLC(bits); // ci_chroma_sample_position[0]
+        if (bits->error || chromaSamplePositionTop > 5) {
+            return AVIF_FALSE;
+        }
+        if (scanTypeIdc != 1) {
+            const uint32_t chromaSamplePositionBottom = avifBitsReadVLC(bits); // ci_chroma_sample_position[1]
+            if (bits->error || chromaSamplePositionBottom > 5) {
+                return AVIF_FALSE;
+            }
+        }
+        header->chromaSamplePosition = av2ChromaSamplePositionToAv1ChromaSamplePosition(chromaSamplePositionTop);
         header->av1C.chromaSamplePosition = (uint8_t)header->chromaSamplePosition;
     }
 
@@ -648,9 +663,11 @@ static avifBool av1SequenceHeaderParse(avifSequenceHeader * header, const avifRO
 static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifROData * sample)
 {
     avifBool sequenceHeaderFound = AVIF_FALSE;
+    const uint8_t * firstSeqHdrPayload = NULL;
+    uint32_t firstSeqHdrPayloadSize = 0;
     avifROData obus = *sample;
 
-    // Find the Sequence Header OBU, and the Content Interpretation OBU if any.
+    // Find the Sequence Header OBU, and the Content Interpretation OBU (mlayer_id == 0) if any.
     while (obus.size > 0) {
         avifBits bits;
         avifBitsInit(&bits, obus.data, obus.size);
@@ -662,8 +679,10 @@ static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifRO
         const uint32_t obuType = avifBitsRead(&bits, 5);
         avifBitsRead(&bits, 2); // obu_tlayer_id
 
+        uint32_t obuMlayerId = 0;
         if (obuHeaderExtensionFlag) {
-            avifBitsRead(&bits, 8); // obu_mlayer_id, obu_xlayer_id
+            obuMlayerId = avifBitsRead(&bits, 3); // obu_mlayer_id
+            avifBitsRead(&bits, 5);               // obu_xlayer_id
         }
 
         if (bits.error) {
@@ -683,24 +702,33 @@ static avifBool av2SequenceHeaderParse(avifSequenceHeader * header, const avifRO
 
         if (obuType == OBU_SEQUENCE_HEADER) {
             if (sequenceHeaderFound) {
-                return AVIF_FALSE;
+                // AV2 section 7.5 allows repeated byte-identical Sequence Header OBUs within a CVS.
+                if (obuPayloadSize != firstSeqHdrPayloadSize ||
+                    (obuPayloadSize > 0 && memcmp(firstSeqHdrPayload, obus.data + initBytePos, obuPayloadSize) != 0)) {
+                    return AVIF_FALSE;
+                }
+            } else {
+                avifBits seqHdrBits;
+                avifBitsInit(&seqHdrBits, obus.data + initBytePos, obuPayloadSize);
+                if (!parseAV2SequenceHeader(&seqHdrBits, header)) {
+                    return AVIF_FALSE;
+                }
+                firstSeqHdrPayload = obus.data + initBytePos;
+                firstSeqHdrPayloadSize = obuPayloadSize;
+                sequenceHeaderFound = AVIF_TRUE;
             }
-            avifBits seqHdrBits;
-            avifBitsInit(&seqHdrBits, obus.data + initBytePos, obuPayloadSize);
-            if (!parseAV2SequenceHeader(&seqHdrBits, header)) {
-                return AVIF_FALSE;
-            }
-            sequenceHeaderFound = AVIF_TRUE;
         } else if (obuType == OBU_CONTENT_INTERPRETATION) { // optional
             if (!sequenceHeaderFound) {
                 return AVIF_FALSE;
             }
-            avifBits ciBits;
-            avifBitsInit(&ciBits, obus.data + initBytePos, obuPayloadSize);
-            if (!parseAV2ContentInterpretation(&ciBits, header)) {
-                return AVIF_FALSE;
+            if (obuMlayerId == 0) {
+                avifBits ciBits;
+                avifBitsInit(&ciBits, obus.data + initBytePos, obuPayloadSize);
+                if (!parseAV2ContentInterpretation(&ciBits, header)) {
+                    return AVIF_FALSE;
+                }
+                break;
             }
-            break;
         }
         obus.data += (size_t)obuPayloadSize + initBytePos;
         obus.size -= (size_t)obuPayloadSize + initBytePos;

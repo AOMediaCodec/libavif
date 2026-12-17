@@ -640,19 +640,29 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         codec->internal->encoderInitialized = AVIF_TRUE;
 
         if ((cfg->rc_end_usage == AVM_CQ) || (cfg->rc_end_usage == AVM_Q)) {
-            avm_codec_control(&codec->internal->encoder, AVME_SET_QP, quantizer);
+            if (avm_codec_control(&codec->internal->encoder, AVME_SET_QP, quantizer) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
         }
         if (lossless) {
-            avm_codec_control(&codec->internal->encoder, AV2E_SET_LOSSLESS, 1);
+            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_LOSSLESS, 1) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
         }
         if (encoder->maxThreads > 1) {
-            avm_codec_control(&codec->internal->encoder, AV2E_SET_ROW_MT, 1);
+            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_ROW_MT, 1) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
         }
         if (tileRowsLog2 != 0) {
-            avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_ROWS, tileRowsLog2);
+            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_ROWS, tileRowsLog2) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
         }
         if (tileColsLog2 != 0) {
-            avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_COLUMNS, tileColsLog2);
+            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_COLUMNS, tileColsLog2) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
         }
         if (encoder->extraLayerCount > 0) {
             int layerCount = encoder->extraLayerCount + 1;
@@ -670,7 +680,9 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         if (alpha) {
             // AV1-AVIF specification, Section 4 "Auxiliary Image Items and Sequences":
             //   The color_range field in the Sequence Header OBU shall be set to 1.
-            avm_codec_control(&codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE);
+            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
 
             // Keep the default AVM_CSP_UNSPECIFIED value.
 
@@ -686,14 +698,18 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             //   of the Sequence Header OBU in the AV1 Image Item Data.
             const avm_chroma_sample_position_t avmCsp = avifChromaSamplePositionToAVM(image->yuvChromaSamplePosition);
             if (avmCsp != AVM_CSP_UNSPECIFIED) {
-                avm_codec_control(&codec->internal->encoder, AV2E_SET_CHROMA_SAMPLE_POSITION, (int)avmCsp);
+                if (avm_codec_control(&codec->internal->encoder, AV2E_SET_CHROMA_SAMPLE_POSITION, (int)avmCsp) != AVM_CODEC_OK) {
+                    return AVIF_RESULT_UNKNOWN_ERROR;
+                }
             }
 
             // AV1-ISOBMFF specification, Section 2.3.4:
             //   The value of full_range_flag in the 'colr' box SHALL match the color_range
             //   flag in the Sequence Header OBU.
             if (image->yuvRange != AVIF_RANGE_LIMITED) {
-                avm_codec_control(&codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE);
+                if (avm_codec_control(&codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE) != AVM_CODEC_OK) {
+                    return AVIF_RESULT_UNKNOWN_ERROR;
+                }
             }
 
             // Section 2.3.4 of AV1-ISOBMFF says 'colr' with 'nclx' should be present and shall match CICP
@@ -704,13 +720,14 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             // avm_image_t::cp, avm_image_t::tc and avm_image_t::mc are ignored by avm_codec_encode().
         }
 
-        if (!avifProcessAVMOptionsPostInit(codec, alpha)) {
-            return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
-        }
         // Disabling these two gives 1.19% PSNR YUV loss in All-Intra config, but encode will be ~4X faster.
+        // Set before avifProcessAVMOptionsPostInit() so caller-supplied codec-specific options can override them.
         if (avm_codec_set_option(&codec->internal->encoder, "enable-ext-partitions", "0") != AVM_CODEC_OK ||
             avm_codec_set_option(&codec->internal->encoder, "enable-uneven-4way-partitions", "0") != AVM_CODEC_OK) {
             return AVIF_RESULT_UNKNOWN_ERROR;
+        }
+        if (!avifProcessAVMOptionsPostInit(codec, alpha)) {
+            return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
         if (!codec->internal->tuningSet) {
             if (avm_codec_control(&codec->internal->encoder, AVME_SET_TUNING, AVM_TUNE_SSIM) != AVM_CODEC_OK) {
@@ -773,16 +790,24 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             }
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2) {
-            avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_ROWS, tileRowsLog2);
+            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_ROWS, tileRowsLog2) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_TILE_COLS_LOG2) {
-            avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_COLUMNS, tileColsLog2);
+            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_COLUMNS, tileColsLog2) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
         }
         if (encoderChanges & qualityChangedBit) {
             if ((cfg->rc_end_usage == AVM_CQ) || (cfg->rc_end_usage == AVM_Q)) {
-                avm_codec_control(&codec->internal->encoder, AVME_SET_QP, quantizer);
+                if (avm_codec_control(&codec->internal->encoder, AVME_SET_QP, quantizer) != AVM_CODEC_OK) {
+                    return AVIF_RESULT_UNKNOWN_ERROR;
+                }
             }
-            avm_codec_control(&codec->internal->encoder, AV2E_SET_LOSSLESS, lossless);
+            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_LOSSLESS, lossless) != AVM_CODEC_OK) {
+                return AVIF_RESULT_UNKNOWN_ERROR;
+            }
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_CODEC_SPECIFIC) {
             if (!avifProcessAVMOptionsPostInit(codec, alpha)) {
@@ -799,7 +824,9 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     if (encoder->extraLayerCount > 0) {
-        avm_codec_control(&codec->internal->encoder, AVME_SET_MLAYER_ID, codec->internal->currentLayer);
+        if (avm_codec_control(&codec->internal->encoder, AVME_SET_MLAYER_ID, codec->internal->currentLayer) != AVM_CODEC_OK) {
+            return AVIF_RESULT_UNKNOWN_ERROR;
+        }
     }
 
     avm_scaling_mode_t avmScalingMode;
@@ -811,7 +838,9 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
     }
     if ((avmScalingMode.h_scaling_mode != AVME_NORMAL) || (avmScalingMode.v_scaling_mode != AVME_NORMAL)) {
         // AVME_SET_SCALEMODE only applies to next frame (layer), so we have to set it every time.
-        avm_codec_control(&codec->internal->encoder, AVME_SET_SCALEMODE, &avmScalingMode);
+        if (avm_codec_control(&codec->internal->encoder, AVME_SET_SCALEMODE, &avmScalingMode) != AVM_CODEC_OK) {
+            return AVIF_RESULT_UNKNOWN_ERROR;
+        }
     }
 
     avm_image_t avmImage;
@@ -830,7 +859,9 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
     // condition.
     avifBool avmImageAllocated = (image->width == 1) || (image->height == 1);
     if (avmImageAllocated) {
-        avm_img_alloc(&avmImage, codec->internal->avmFormat, image->width, image->height, 16);
+        if (!avm_img_alloc(&avmImage, codec->internal->avmFormat, image->width, image->height, 16)) {
+            return AVIF_RESULT_OUT_OF_MEMORY;
+        }
     } else {
         memset(&avmImage, 0, sizeof(avmImage));
         avmImage.fmt = codec->internal->avmFormat;

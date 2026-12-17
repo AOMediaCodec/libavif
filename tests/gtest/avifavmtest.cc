@@ -1,7 +1,11 @@
 // Copyright 2023 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <iterator>
+#include <vector>
+
 #include "avif/avif.h"
+#include "avif/internal.h"
 #include "aviftest_helpers.h"
 #include "gtest/gtest.h"
 
@@ -143,6 +147,108 @@ TEST(AvmTest, Av1StillWorksWhenAvmIsEnabled) {
   ASSERT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
                                   encoded.size),
             AVIF_RESULT_DECODE_COLOR_FAILED);
+}
+
+TEST(AvmTest, Av2SequenceHeaderAndCiParsing) {
+  // Minimal valid AV2 Sequence Header OBU (obu_type = 1, seq_header_id = 0,
+  // profile = 1, single_picture = 1, level = 0, chroma = 0 [420], bd = 1 [8b],
+  // width_bits = 3 [4b], height_bits = 3 [4b], max_w = 15 [16], max_h = 15
+  // [16]).
+  const uint8_t sh_obu[] = {0x05, 0x04, 0x86, 0x0A, 0x33, 0xFF};
+
+  // Identical repeated Sequence Header OBU must be accepted.
+  std::vector<uint8_t> repeated_sh;
+  repeated_sh.insert(repeated_sh.end(), std::begin(sh_obu), std::end(sh_obu));
+  repeated_sh.insert(repeated_sh.end(), std::begin(sh_obu), std::end(sh_obu));
+  avifSequenceHeader hdr = {};
+  avifROData ro_rep = {repeated_sh.data(), repeated_sh.size()};
+  EXPECT_TRUE(avifSequenceHeaderParse(&hdr, &ro_rep, AVIF_CODEC_TYPE_AV2));
+  EXPECT_EQ(hdr.maxWidth, 16u);
+  EXPECT_EQ(hdr.maxHeight, 16u);
+
+  // Conflicting repeated Sequence Header OBU must be rejected.
+  std::vector<uint8_t> conflicting_sh = repeated_sh;
+  conflicting_sh.back() = 0xEE;
+  hdr = {};
+  avifROData ro_conf = {conflicting_sh.data(), conflicting_sh.size()};
+  EXPECT_FALSE(avifSequenceHeaderParse(&hdr, &ro_conf, AVIF_CODEC_TYPE_AV2));
+
+  // CI OBU with mlayer_id == 1 must be ignored rather than overwriting layer 0.
+  const uint8_t ci_mlayer1[] = {0x04, 0xE0, 0x20, 0x60, 0x50};
+  const uint8_t ci_mlayer0[] = {0x03, 0x60, 0x70, 0x38};
+  std::vector<uint8_t> sh_ci1_ci0;
+  sh_ci1_ci0.insert(sh_ci1_ci0.end(), std::begin(sh_obu), std::end(sh_obu));
+  sh_ci1_ci0.insert(sh_ci1_ci0.end(), std::begin(ci_mlayer1),
+                    std::end(ci_mlayer1));
+  sh_ci1_ci0.insert(sh_ci1_ci0.end(), std::begin(ci_mlayer0),
+                    std::end(ci_mlayer0));
+  hdr = {};
+  avifROData ro_ci = {sh_ci1_ci0.data(), sh_ci1_ci0.size()};
+  EXPECT_TRUE(avifSequenceHeaderParse(&hdr, &ro_ci, AVIF_CODEC_TYPE_AV2));
+  EXPECT_EQ(hdr.colorPrimaries, AVIF_COLOR_PRIMARIES_BT709);
+  EXPECT_EQ(hdr.transferCharacteristics, AVIF_TRANSFER_CHARACTERISTICS_BT709);
+  EXPECT_EQ(hdr.chromaSamplePosition, AVIF_CHROMA_SAMPLE_POSITION_VERTICAL);
+
+  // Interlaced (scan_type_idc == 0) CI OBU with bottom CSP > 5 must fail.
+  const uint8_t ci_bad_bottom[] = {0x03, 0x60, 0x10, 0x9C};
+  std::vector<uint8_t> sh_bad_csp;
+  sh_bad_csp.insert(sh_bad_csp.end(), std::begin(sh_obu), std::end(sh_obu));
+  sh_bad_csp.insert(sh_bad_csp.end(), std::begin(ci_bad_bottom),
+                    std::end(ci_bad_bottom));
+  hdr = {};
+  avifROData ro_bad = {sh_bad_csp.data(), sh_bad_csp.size()};
+  EXPECT_FALSE(avifSequenceHeaderParse(&hdr, &ro_bad, AVIF_CODEC_TYPE_AV2));
+
+  // Progressive (scan_type_idc == 1) CI OBU with top CSP > 5 must fail.
+  const uint8_t ci_bad_top[] = {0x03, 0x60, 0x50, 0x38};
+  std::vector<uint8_t> sh_bad_top;
+  sh_bad_top.insert(sh_bad_top.end(), std::begin(sh_obu), std::end(sh_obu));
+  sh_bad_top.insert(sh_bad_top.end(), std::begin(ci_bad_top),
+                    std::end(ci_bad_top));
+  hdr = {};
+  avifROData ro_bad_top = {sh_bad_top.data(), sh_bad_top.size()};
+  EXPECT_FALSE(avifSequenceHeaderParse(&hdr, &ro_bad_top, AVIF_CODEC_TYPE_AV2));
+
+  // CI OBU with overflowing Rice-Golomb color_description_idc must fail.
+  const uint8_t ci_bad_color_desc[] = {0x06, 0x60, 0x60, 0xFF,
+                                       0xFF, 0xFF, 0xFF};
+  std::vector<uint8_t> sh_bad_color_desc;
+  sh_bad_color_desc.insert(sh_bad_color_desc.end(), std::begin(sh_obu),
+                           std::end(sh_obu));
+  sh_bad_color_desc.insert(sh_bad_color_desc.end(),
+                           std::begin(ci_bad_color_desc),
+                           std::end(ci_bad_color_desc));
+  hdr = {};
+  avifROData ro_bad_cd = {sh_bad_color_desc.data(), sh_bad_color_desc.size()};
+  EXPECT_FALSE(avifSequenceHeaderParse(&hdr, &ro_bad_cd, AVIF_CODEC_TYPE_AV2));
+}
+
+// Caller codec-specific options must not be overwritten by post-init defaults.
+TEST(AvmTest, CodecSpecificOptionOverride) {
+  ImagePtr image = testutil::CreateImage(
+      /*width=*/16, /*height=*/16, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420,
+      AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->codecChoice = AVIF_CODEC_CHOICE_AVM;
+  encoder->speed = 9;
+  ASSERT_EQ(avifEncoderSetCodecSpecificOption(encoder.get(),
+                                              "enable-ext-partitions", "1"),
+            AVIF_RESULT_OK);
+  testutil::AvifRwData encoded;
+  ASSERT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
+            AVIF_RESULT_OK);
+
+  ImagePtr decoded(avifImageCreateEmpty());
+  ASSERT_NE(decoded, nullptr);
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  ASSERT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
+                                  encoded.size),
+            AVIF_RESULT_OK);
 }
 
 // 10-bit quality=100 must enable AV2 lossless mode (min_qp = -48), and lossy
