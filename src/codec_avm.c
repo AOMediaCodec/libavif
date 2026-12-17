@@ -397,6 +397,35 @@ static avifBool avifFindAVMScalingMode(const avifFraction * avifMode, AVM_SCALIN
     return AVIF_FALSE;
 }
 
+static int avmMinQuantizer(uint32_t depth)
+{
+    if (depth == 10) {
+        return -48;
+    }
+    if (depth == 12) {
+        return -96;
+    }
+    assert(depth == 8);
+    return 0;
+}
+
+static avm_chroma_sample_position_t avifChromaSamplePositionToAVM(avifChromaSamplePosition csp)
+{
+    if (csp == AVIF_CHROMA_SAMPLE_POSITION_VERTICAL) {
+        // CSP_LEFT: Horizontal offset 0, vertical offset 0.5
+        return AVM_CSP_LEFT;
+    }
+    if (csp == AVIF_CHROMA_SAMPLE_POSITION_COLOCATED) {
+        // CSP_TOPLEFT: Horizontal offset 0, vertical offset 0
+        return AVM_CSP_TOPLEFT;
+    }
+    if (csp == AVIF_CHROMA_SAMPLE_POSITION_RESERVED) {
+        // CSP_CENTER: Horizontal offset 0.5, vertical offset 0.5
+        return AVM_CSP_CENTER;
+    }
+    return AVM_CSP_UNSPECIFIED;
+}
+
 // Scales from aom's [0:63] to avm's [M:255], where M=0/-48/-96 for 8/10/12 bit.
 // See --min-qp help in
 // https://gitlab.com/AOMediaCodec/avm/-/blob/main/apps/avmenc.c
@@ -448,7 +477,9 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
 
     struct avm_codec_enc_cfg * cfg = &codec->internal->cfg;
     avifBool quantizerUpdated = AVIF_FALSE;
+    const int minAvmQuantizer = avmMinQuantizer(image->depth);
     const int quantizer = avmQualityToQuantizer(quality, image->depth);
+    const avifBool lossless = (quantizer == minAvmQuantizer);
 
     // For encoder->scalingMode.horizontal and encoder->scalingMode.vertical to take effect in AV2
     // encoder, config should be applied for each frame, so we don't care about changes on these
@@ -587,9 +618,9 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         if ((cfg->rc_end_usage == AVM_VBR) || (cfg->rc_end_usage == AVM_CBR)) {
             // cq-level is ignored in these two end-usage modes, so adjust minQuantizer and
             // maxQuantizer to the target quantizer.
-            if (quantizer == AVIF_QUANTIZER_LOSSLESS) {
-                minQuantizer = AVIF_QUANTIZER_LOSSLESS;
-                maxQuantizer = AVIF_QUANTIZER_LOSSLESS;
+            if (lossless) {
+                minQuantizer = minAvmQuantizer;
+                maxQuantizer = minAvmQuantizer;
             } else {
                 minQuantizer = AVIF_MAX(quantizer - 4, minQuantizer);
                 maxQuantizer = AVIF_MIN(quantizer + 4, maxQuantizer);
@@ -613,7 +644,6 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
         }
-        avifBool lossless = (quantizer == AVIF_QUANTIZER_LOSSLESS);
         if (lossless) {
             if (avm_codec_control(&codec->internal->encoder, AV2E_SET_LOSSLESS, 1) != AVM_CODEC_OK) {
                 return AVIF_RESULT_UNKNOWN_ERROR;
@@ -654,21 +684,21 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
 
-            // Keep the default AVM_CSP_UNKNOWN value.
+            // Keep the default AVM_CSP_UNSPECIFIED value.
 
             // CICP (CP/TC/MC) does not apply to the alpha auxiliary image.
             // Keep default Unspecified (2) colour primaries, transfer characteristics,
             // and matrix coefficients.
         } else {
-            // libavm's defaults are AVM_CSP_UNKNOWN and 0 (studio/limited range).
+            // libavm's defaults are AVM_CSP_UNSPECIFIED and 0 (studio/limited range).
             // Call avm_codec_control() only if the values are not the defaults.
 
             // AV1-AVIF specification, Section 2.2.1. "AV1 Item Configuration Property":
             //   The values of the fields in the AV1CodecConfigurationBox shall match those
             //   of the Sequence Header OBU in the AV1 Image Item Data.
-            if (image->yuvChromaSamplePosition != AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN) {
-                if (avm_codec_control(&codec->internal->encoder, AV2E_SET_CHROMA_SAMPLE_POSITION, (int)image->yuvChromaSamplePosition) !=
-                    AVM_CODEC_OK) {
+            const avm_chroma_sample_position_t avmCsp = avifChromaSamplePositionToAVM(image->yuvChromaSamplePosition);
+            if (avmCsp != AVM_CSP_UNSPECIFIED) {
+                if (avm_codec_control(&codec->internal->encoder, AV2E_SET_CHROMA_SAMPLE_POSITION, (int)avmCsp) != AVM_CODEC_OK) {
                     return AVIF_RESULT_UNKNOWN_ERROR;
                 }
             }
@@ -677,7 +707,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             //   The value of full_range_flag in the 'colr' box SHALL match the color_range
             //   flag in the Sequence Header OBU.
             if (image->yuvRange != AVIF_RANGE_LIMITED) {
-                if (avm_codec_control(&codec->internal->encoder, AV2E_SET_COLOR_RANGE, (int)image->yuvRange) != AVM_CODEC_OK) {
+                if (avm_codec_control(&codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE) != AVM_CODEC_OK) {
                     return AVIF_RESULT_UNKNOWN_ERROR;
                 }
             }
@@ -728,9 +758,9 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             if ((cfg->rc_end_usage == AVM_VBR) || (cfg->rc_end_usage == AVM_CBR)) {
                 // cq-level is ignored in these two end-usage modes, so adjust minQuantizer and
                 // maxQuantizer to the target quantizer.
-                if (quantizer == AVIF_QUANTIZER_LOSSLESS) {
-                    cfg->rc_min_quantizer = AVIF_QUANTIZER_LOSSLESS;
-                    cfg->rc_max_quantizer = AVIF_QUANTIZER_LOSSLESS;
+                if (lossless) {
+                    cfg->rc_min_quantizer = minAvmQuantizer;
+                    cfg->rc_max_quantizer = minAvmQuantizer;
                 } else {
                     int minQuantizer;
                     int maxQuantizer;
@@ -775,7 +805,6 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
                     return AVIF_RESULT_UNKNOWN_ERROR;
                 }
             }
-            avifBool lossless = (quantizer == AVIF_QUANTIZER_LOSSLESS);
             if (avm_codec_control(&codec->internal->encoder, AV2E_SET_LOSSLESS, lossless) != AVM_CODEC_OK) {
                 return AVIF_RESULT_UNKNOWN_ERROR;
             }
@@ -887,7 +916,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             avmImage.stride[0] = image->alphaRowBytes;
         }
 
-        // Ignore UV planes when monochrome. Keep the default AVM_CSP_UNKNOWN value.
+        // Ignore UV planes when monochrome. Keep the default AVM_CSP_UNSPECIFIED value.
     } else {
         int yuvPlaneCount = 3;
         if (image->yuvFormat == AVIF_PIXEL_FORMAT_YUV400) {
@@ -917,18 +946,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         // AV1-AVIF specification, Section 2.2.1. "AV1 Item Configuration Property":
         //   The values of the fields in the AV1CodecConfigurationBox shall match those
         //   of the Sequence Header OBU in the AV1 Image Item Data.
-        if (image->yuvChromaSamplePosition == AVIF_CHROMA_SAMPLE_POSITION_VERTICAL) {
-            // CSP_LEFT: Horizontal offset 0, vertical offset 0.5
-            avmImage.csp = AVM_CSP_LEFT;
-        } else if (image->yuvChromaSamplePosition == AVIF_CHROMA_SAMPLE_POSITION_COLOCATED) {
-            // CSP_TOPLEFT: Horizontal offset 0, vertical offset 0
-            avmImage.csp = AVM_CSP_TOPLEFT;
-        } else if (image->yuvChromaSamplePosition == AVIF_CHROMA_SAMPLE_POSITION_RESERVED) {
-            // CSP_CENTER: Horizontal offset 0.5, vertical offset 0.5
-            avmImage.csp = AVM_CSP_CENTER;
-        } else { // AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN or invalid values
-            avmImage.csp = AVM_CSP_UNSPECIFIED;
-        }
+        avmImage.csp = avifChromaSamplePositionToAVM(image->yuvChromaSamplePosition);
 
         // AV1-ISOBMFF specification, Section 2.3.4:
         //   The value of full_range_flag in the 'colr' box SHALL match the color_range
