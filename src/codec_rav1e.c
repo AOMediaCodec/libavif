@@ -26,7 +26,7 @@ static void rav1eCodecDestroyInternal(avifCodec * codec)
 }
 
 // Official support wasn't added until v0.4.0
-static avifBool rav1eSupports400(void)
+AVIF_NODISCARD static avifBool rav1eSupports400(void)
 {
     const char * rav1eVersionString = rav1e_version_short();
 
@@ -50,7 +50,7 @@ static avifBool rav1eSupports400(void)
 }
 
 // rav1e's QP range is [0,255]
-static int rav1eQualityToQuantizer(int quality)
+AVIF_NODISCARD static int rav1eQualityToQuantizer(int quality)
 {
     const int quantizer = ((100 - quality) * 255 + 50) / 100;
 
@@ -216,10 +216,12 @@ static avifResult rav1eCodecEncodeImage(avifCodec * codec,
         // CICP values could be set to 2/2/2 (Unspecified) in the Sequence Header OBU for
         // simplicity and to save 3 bytes, but some decoders ignore the colr box and rely
         // on the OBU contents instead. See #2850.
-        rav1e_config_set_color_description(rav1eConfig,
-                                           (RaMatrixCoefficients)image->matrixCoefficients,
-                                           (RaColorPrimaries)image->colorPrimaries,
-                                           (RaTransferCharacteristics)image->transferCharacteristics);
+        if (rav1e_config_set_color_description(rav1eConfig,
+                                               (RaMatrixCoefficients)image->matrixCoefficients,
+                                               (RaColorPrimaries)image->colorPrimaries,
+                                               (RaTransferCharacteristics)image->transferCharacteristics) < 0) {
+            goto cleanup;
+        }
 
         codec->internal->rav1eContext = rav1e_context_new(rav1eConfig);
         if (!codec->internal->rav1eContext) {
@@ -245,7 +247,9 @@ static avifResult rav1eCodecEncodeImage(avifCodec * codec,
     if (addImageFlags & AVIF_ADD_IMAGE_FLAG_FORCE_KEYFRAME) {
         frameType = RA_FRAME_TYPE_OVERRIDE_KEY;
     }
-    rav1e_frame_set_type(rav1eFrame, frameType);
+    if (rav1e_frame_set_type(rav1eFrame, frameType) < 0) {
+        goto cleanup;
+    }
 
     RaEncoderStatus encoderStatus = rav1e_send_frame(codec->internal->rav1eContext, rav1eFrame);
     if (encoderStatus != RA_ENCODER_STATUS_SUCCESS) {
@@ -286,7 +290,7 @@ cleanup:
     return result;
 }
 
-static avifBool rav1eCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
+AVIF_NODISCARD static avifBool rav1eCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
 {
     for (;;) {
         RaEncoderStatus encoderStatus = rav1e_send_frame(codec->internal->rav1eContext, NULL); // flush

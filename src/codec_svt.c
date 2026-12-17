@@ -7,6 +7,7 @@
 
 #include "svt-av1/EbSvtAv1Enc.h"
 
+#include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
@@ -41,10 +42,10 @@ typedef struct avifCodecInternal
     EbSvtAv1EncConfiguration svt_config;
 } avifCodecInternal;
 
-static avifBool allocate_svt_buffers(EbBufferHeaderType ** input_buf);
+AVIF_NODISCARD static avifBool allocate_svt_buffers(EbBufferHeaderType ** input_buf);
 static avifResult dequeue_frame(avifCodec * codec, avifCodecEncodeOutput * output, avifBool done_sending_pics);
 
-static int svtQualityToQuantizer(int quality)
+AVIF_NODISCARD static int svtQualityToQuantizer(int quality)
 {
     const int quantizer = ((100 - quality) * 63 + 50) / 100;
 
@@ -358,7 +359,7 @@ cleanup:
     return result;
 }
 
-static avifBool svtCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
+AVIF_NODISCARD static avifBool svtCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
 {
     EbErrorType ret = EB_ErrorNone;
 
@@ -392,8 +393,12 @@ const char * avifCodecVersionSvt(void)
 static void svtCodecDestroyInternal(avifCodec * codec)
 {
     if (codec->internal->svt_encoder) {
-        svt_av1_enc_deinit(codec->internal->svt_encoder);
-        svt_av1_enc_deinit_handle(codec->internal->svt_encoder);
+        // svt_av1_enc_deinit() drains queued packets and can return EB_ErrorMax if a prior
+        // encode error left an error packet queued, so do not assert EB_ErrorNone here.
+        (void)svt_av1_enc_deinit(codec->internal->svt_encoder);
+        const EbErrorType deinitHandleErr = svt_av1_enc_deinit_handle(codec->internal->svt_encoder);
+        assert(deinitHandleErr == EB_ErrorNone);
+        (void)deinitHandleErr;
         codec->internal->svt_encoder = NULL;
     }
     avifFree(codec->internal);
@@ -417,7 +422,7 @@ avifCodec * avifCodecCreateSvt(void)
     return codec;
 }
 
-static avifBool allocate_svt_buffers(EbBufferHeaderType ** input_buf)
+AVIF_NODISCARD static avifBool allocate_svt_buffers(EbBufferHeaderType ** input_buf)
 {
     *input_buf = avifAlloc(sizeof(EbBufferHeaderType));
     if (!(*input_buf)) {

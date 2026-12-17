@@ -72,17 +72,24 @@ struct avifCodecInternal
 #endif
 };
 
+static void aomCodecDestroy(aom_codec_ctx_t * ctx)
+{
+    const aom_codec_err_t err = aom_codec_destroy(ctx);
+    assert(err == AOM_CODEC_OK);
+    (void)err;
+}
+
 static void aomCodecDestroyInternal(avifCodec * codec)
 {
 #if defined(AVIF_CODEC_AOM_DECODE)
     if (codec->internal->decoderInitialized) {
-        aom_codec_destroy(&codec->internal->decoder);
+        aomCodecDestroy(&codec->internal->decoder);
     }
 #endif
 
 #if defined(AVIF_CODEC_AOM_ENCODE)
     if (codec->internal->encoderInitialized) {
-        aom_codec_destroy(&codec->internal->encoder);
+        aomCodecDestroy(&codec->internal->encoder);
     }
 #endif
 
@@ -97,13 +104,23 @@ static void aomDiagPrintf(avifDiagnostics * diag, const char * func, const aom_c
     avifDiagnosticsPrintf(diag, "%s failed: %s: %s", func, error, error_detail ? error_detail : "no error detail");
 }
 
+// Calls aom_codec_control() and returns ERR after logging diagnostics on failure.
+#define AOM_CHECK_CONTROL(DIAG, CTX, CTRL, VAL, ERR)                      \
+    do {                                                                  \
+        aom_codec_ctx_t * const ctx__ = (CTX);                            \
+        if (aom_codec_control(ctx__, (CTRL), (VAL)) != AOM_CODEC_OK) {    \
+            aomDiagPrintf((DIAG), "aom_codec_control(" #CTRL ")", ctx__); \
+            return (ERR);                                                 \
+        }                                                                 \
+    } while (0)
+
 #if defined(AVIF_CODEC_AOM_DECODE)
 
-static avifBool aomCodecGetNextImage(struct avifCodec * codec,
-                                     const avifDecodeSample * sample,
-                                     avifBool alpha,
-                                     avifBool * isLimitedRangeAlpha,
-                                     avifImage * image)
+AVIF_NODISCARD static avifBool aomCodecGetNextImage(struct avifCodec * codec,
+                                                    const avifDecodeSample * sample,
+                                                    avifBool alpha,
+                                                    avifBool * isLimitedRangeAlpha,
+                                                    avifImage * image)
 {
     assert(sample);
 
@@ -146,19 +163,12 @@ static avifBool aomCodecGetNextImage(struct avifCodec * codec,
         codec->internal->decoderInitialized = AVIF_TRUE;
 
 #if defined(AOM_CTRL_AOMD_SET_FRAME_SIZE_LIMIT)
-        if (codec->imageSizeLimit != 0 && aom_codec_control(&codec->internal->decoder, AOMD_SET_FRAME_SIZE_LIMIT, codec->imageSizeLimit)) {
-            aomDiagPrintf(codec->diag, "aom_codec_control(AOMD_SET_FRAME_SIZE_LIMIT)", &codec->internal->decoder);
-            return AVIF_FALSE;
+        if (codec->imageSizeLimit != 0) {
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->decoder, AOMD_SET_FRAME_SIZE_LIMIT, codec->imageSizeLimit, AVIF_FALSE);
         }
 #endif // defined(AOM_CTRL_AOMD_SET_FRAME_SIZE_LIMIT)
-        if (aom_codec_control(&codec->internal->decoder, AV1D_SET_OUTPUT_ALL_LAYERS, codec->allLayers)) {
-            aomDiagPrintf(codec->diag, "aom_codec_control(AV1D_SET_OUTPUT_ALL_LAYERS)", &codec->internal->decoder);
-            return AVIF_FALSE;
-        }
-        if (aom_codec_control(&codec->internal->decoder, AV1D_SET_OPERATING_POINT, codec->operatingPoint)) {
-            aomDiagPrintf(codec->diag, "aom_codec_control(AV1D_SET_OPERATING_POINT)", &codec->internal->decoder);
-            return AVIF_FALSE;
-        }
+        AOM_CHECK_CONTROL(codec->diag, &codec->internal->decoder, AV1D_SET_OUTPUT_ALL_LAYERS, codec->allLayers, AVIF_FALSE);
+        AOM_CHECK_CONTROL(codec->diag, &codec->internal->decoder, AV1D_SET_OPERATING_POINT, codec->operatingPoint, AVIF_FALSE);
 
         codec->internal->iter = NULL;
     }
@@ -273,7 +283,7 @@ static avifBool aomCodecGetNextImage(struct avifCodec * codec,
 
 #if defined(AVIF_CODEC_AOM_ENCODE)
 
-static aom_img_fmt_t avifImageCalcAOMFmt(const avifImage * image, avifBool alpha)
+AVIF_NODISCARD static aom_img_fmt_t avifImageCalcAOMFmt(const avifImage * image, avifBool alpha)
 {
     aom_img_fmt_t fmt;
     if (alpha) {
@@ -306,7 +316,7 @@ static aom_img_fmt_t avifImageCalcAOMFmt(const avifImage * image, avifBool alpha
 }
 
 #if !defined(HAVE_AOM_CODEC_SET_OPTION)
-static avifBool aomOptionParseInt(const char * str, int * val)
+AVIF_NODISCARD static avifBool aomOptionParseInt(const char * str, int * val)
 {
     char * endptr;
     const long rawval = strtol(str, &endptr, 10);
@@ -319,7 +329,7 @@ static avifBool aomOptionParseInt(const char * str, int * val)
     return AVIF_FALSE;
 }
 
-static avifBool aomOptionParseUInt(const char * str, unsigned int * val)
+AVIF_NODISCARD static avifBool aomOptionParseUInt(const char * str, unsigned int * val)
 {
     char * endptr;
     const unsigned long rawval = strtoul(str, &endptr, 10);
@@ -339,7 +349,7 @@ struct aomOptionEnumList
     int val;
 };
 
-static avifBool aomOptionParseEnum(const char * str, const struct aomOptionEnumList * enums, int * val)
+AVIF_NODISCARD static avifBool aomOptionParseEnum(const char * str, const struct aomOptionEnumList * enums, int * val)
 {
     const struct aomOptionEnumList * listptr;
     long int rawval;
@@ -375,7 +385,7 @@ static const struct aomOptionEnumList endUsageEnum[] = { { "vbr", AOM_VBR }, // 
 
 // Returns true if <key> equals <name> or <prefix><name>, where <prefix> is "color:" or "alpha:"
 // or the abbreviated form "c:" or "a:".
-static avifBool avifKeyEqualsName(const char * key, const char * name, avifBool alpha)
+AVIF_NODISCARD static avifBool avifKeyEqualsName(const char * key, const char * name, avifBool alpha)
 {
     const char * prefix = alpha ? "alpha:" : "color:";
     size_t prefixLen = 6;
@@ -395,7 +405,7 @@ static const struct aomOptionEnumList tuneIqEnum[] = { { "iq", AOM_TUNE_IQ }, { 
 
 // Returns true if codec-specific options for AOM contain a tune metric setting. Returns false otherwise.
 // Sets *useTuneIq to true if codec-specific options for AOM contain AOM_TUNE_IQ. Otherwise sets *useTuneIq to false.
-static avifBool avifAOMOptionsContainExplicitTuning(const avifCodec * codec, avifBool alpha, avifBool * useTuneIq)
+AVIF_NODISCARD static avifBool avifAOMOptionsContainExplicitTuning(const avifCodec * codec, avifBool alpha, avifBool * useTuneIq)
 {
     *useTuneIq = AVIF_FALSE;
     avifBool isAnyTuneDefined = AVIF_FALSE;
@@ -420,7 +430,7 @@ static avifBool avifAOMOptionsContainExplicitTuning(const avifCodec * codec, avi
     return isAnyTuneDefined;
 }
 
-static avifBool avifProcessAOMOptionsPreInit(avifCodec * codec, avifBool alpha, struct aom_codec_enc_cfg * cfg)
+AVIF_NODISCARD static avifBool avifProcessAOMOptionsPreInit(avifCodec * codec, avifBool alpha, struct aom_codec_enc_cfg * cfg)
 {
     for (uint32_t i = 0; i < codec->csOptions->count; ++i) {
         const avifCodecSpecificOption * entry = &codec->csOptions->entries[i];
@@ -482,7 +492,7 @@ static const struct aomOptionDef aomOptionDefs[] = {
 };
 #endif // !defined(HAVE_AOM_CODEC_SET_OPTION)
 
-static avifBool avifProcessAOMOptionsPostInit(avifCodec * codec, avifBool alpha)
+AVIF_NODISCARD static avifBool avifProcessAOMOptionsPostInit(avifCodec * codec, avifBool alpha)
 {
     for (uint32_t i = 0; i < codec->csOptions->count; ++i) {
         const avifCodecSpecificOption * entry = &codec->csOptions->entries[i];
@@ -576,7 +586,7 @@ static const struct aomScalingModeMapList scalingModeMap[] = {
 
 static const int scalingModeMapSize = sizeof(scalingModeMap) / sizeof(scalingModeMap[0]);
 
-static avifBool avifFindAOMScalingMode(const avifFraction * avifMode, AOM_SCALING_MODE * aomMode)
+AVIF_NODISCARD static avifBool avifFindAOMScalingMode(const avifFraction * avifMode, AOM_SCALING_MODE * aomMode)
 {
     avifFraction simplifiedFraction = *avifMode;
     avifFractionSimplify(&simplifiedFraction);
@@ -590,7 +600,7 @@ static avifBool avifFindAOMScalingMode(const avifFraction * avifMode, AOM_SCALIN
     return AVIF_FALSE;
 }
 
-static avifBool doesLevelMatch(int width, int height, int levelWidth, int levelHeight, int levelDimMult)
+AVIF_NODISCARD static avifBool doesLevelMatch(int width, int height, int levelWidth, int levelHeight, int levelDimMult)
 {
     const int64_t levelLumaPels = (int64_t)levelWidth * levelHeight;
     const int64_t lumaPels = (int64_t)width * height;
@@ -635,9 +645,9 @@ static const int tuneIqQualityToQuantizer[101] = {
 };
 // clang-format on
 
-static avifBool aomCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output);
+AVIF_NODISCARD static avifBool aomCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output);
 
-static int aomQualityToQuantizer(int quality, avifBool isTuneIq)
+AVIF_NODISCARD static int aomQualityToQuantizer(int quality, avifBool isTuneIq)
 {
     int quantizer;
 
@@ -1006,37 +1016,31 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
         codec->internal->encoderInitialized = AVIF_TRUE;
 
         if ((cfg->rc_end_usage == AOM_CQ) || (cfg->rc_end_usage == AOM_Q)) {
-            aom_codec_control(&codec->internal->encoder, AOME_SET_CQ_LEVEL, quantizer);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AOME_SET_CQ_LEVEL, quantizer, AVIF_RESULT_UNKNOWN_ERROR);
         }
         avifBool lossless = (quantizer == AVIF_QUANTIZER_LOSSLESS);
         if (lossless) {
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_LOSSLESS, 1);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_LOSSLESS, 1, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (tileRowsLog2 != 0) {
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_TILE_ROWS, tileRowsLog2);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_TILE_ROWS, tileRowsLog2, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (tileColsLog2 != 0) {
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_TILE_COLUMNS, tileColsLog2);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_TILE_COLUMNS, tileColsLog2, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoder->extraLayerCount > 0) {
             int layerCount = encoder->extraLayerCount + 1;
-            if (aom_codec_control(&codec->internal->encoder, AOME_SET_NUMBER_SPATIAL_LAYERS, layerCount) != AOM_CODEC_OK) {
-                aomDiagPrintf(codec->diag, "aom_codec_control(AOME_SET_NUMBER_SPATIAL_LAYERS)", &codec->internal->encoder);
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AOME_SET_NUMBER_SPATIAL_LAYERS, layerCount, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (aomCpuUsed != -1) {
-            if (aom_codec_control(&codec->internal->encoder, AOME_SET_CPUUSED, aomCpuUsed) != AOM_CODEC_OK) {
-                aomDiagPrintf(codec->diag, "aom_codec_control(AOME_SET_CPUUSED)", &codec->internal->encoder);
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AOME_SET_CPUUSED, aomCpuUsed, AVIF_RESULT_UNKNOWN_ERROR);
         }
 
         // Set color_config() in the sequence header OBU.
         if (alpha) {
             // AVIF specification, Section 4 "Auxiliary Image Items and Sequences":
             //   The color_range field in the Sequence Header OBU shall be set to 1.
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_COLOR_RANGE, AOM_CR_FULL_RANGE);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_COLOR_RANGE, AOM_CR_FULL_RANGE, AVIF_RESULT_UNKNOWN_ERROR);
 
             // Keep the default AOM_CSP_UNKNOWN value.
 
@@ -1053,24 +1057,41 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
             // libaom's defaults are AOM_CICP_CP_UNSPECIFIED, AOM_CICP_TC_UNSPECIFIED,
             // AOM_CICP_MC_UNSPECIFIED, AOM_CSP_UNKNOWN, and 0 (studio/limited range). Call
             // aom_codec_control() only if the values are not the defaults.
-            if (image->colorPrimaries != AVIF_COLOR_PRIMARIES_UNSPECIFIED) {
-                aom_codec_control(&codec->internal->encoder, AV1E_SET_COLOR_PRIMARIES, (int)image->colorPrimaries);
+            // Also skip AVIF_*_UNKNOWN (0), which libaom rejects as reserved; leaving the OBU unspecified matches prior behavior.
+            if (image->colorPrimaries != AVIF_COLOR_PRIMARIES_UNSPECIFIED && image->colorPrimaries != AVIF_COLOR_PRIMARIES_UNKNOWN) {
+                AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_COLOR_PRIMARIES, (int)image->colorPrimaries, AVIF_RESULT_UNKNOWN_ERROR);
             }
-            if (image->transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED) {
-                aom_codec_control(&codec->internal->encoder, AV1E_SET_TRANSFER_CHARACTERISTICS, (int)image->transferCharacteristics);
+            if (image->transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_UNSPECIFIED &&
+                image->transferCharacteristics != AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN) {
+                AOM_CHECK_CONTROL(codec->diag,
+                                  &codec->internal->encoder,
+                                  AV1E_SET_TRANSFER_CHARACTERISTICS,
+                                  (int)image->transferCharacteristics,
+                                  AVIF_RESULT_UNKNOWN_ERROR);
             }
-            if (image->matrixCoefficients != AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED) {
-                aom_codec_control(&codec->internal->encoder, AV1E_SET_MATRIX_COEFFICIENTS, (int)image->matrixCoefficients);
+            // libaom < 3.14.0 only accepts matrix coefficients up to AOM_CICP_MC_ICTCP (14), rejecting
+            // IPT-C2 (15) and YCgCo-Re/Ro (16/17); skip those to keep the OBU unspecified as before.
+            if (image->matrixCoefficients != AVIF_MATRIX_COEFFICIENTS_UNSPECIFIED &&
+                (aomVersion >= aomVersion_3_14_0 || image->matrixCoefficients <= AVIF_MATRIX_COEFFICIENTS_ICTCP)) {
+                AOM_CHECK_CONTROL(codec->diag,
+                                  &codec->internal->encoder,
+                                  AV1E_SET_MATRIX_COEFFICIENTS,
+                                  (int)image->matrixCoefficients,
+                                  AVIF_RESULT_UNKNOWN_ERROR);
             }
             if (image->yuvChromaSamplePosition != AVIF_CHROMA_SAMPLE_POSITION_UNKNOWN) {
-                aom_codec_control(&codec->internal->encoder, AV1E_SET_CHROMA_SAMPLE_POSITION, (int)image->yuvChromaSamplePosition);
+                AOM_CHECK_CONTROL(codec->diag,
+                                  &codec->internal->encoder,
+                                  AV1E_SET_CHROMA_SAMPLE_POSITION,
+                                  (int)image->yuvChromaSamplePosition,
+                                  AVIF_RESULT_UNKNOWN_ERROR);
             }
 
             // AV1-ISOBMFF specification, Section 2.3.4:
             //   The value of full_range_flag in the 'colr' box SHALL match the color_range
             //   flag in the Sequence Header OBU.
             if (image->yuvRange != AVIF_RANGE_LIMITED) {
-                aom_codec_control(&codec->internal->encoder, AV1E_SET_COLOR_RANGE, (int)image->yuvRange);
+                AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_COLOR_RANGE, (int)image->yuvRange, AVIF_RESULT_UNKNOWN_ERROR);
             }
         }
 
@@ -1078,14 +1099,12 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
         if (cfg->g_usage == AOM_USAGE_ALL_INTRA) {
             // Enable AV1E_SET_SKIP_POSTPROC_FILTERING for still-picture encoding, which is
             // disabled by default.
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_SKIP_POSTPROC_FILTERING, 1);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_SKIP_POSTPROC_FILTERING, 1, AVIF_RESULT_UNKNOWN_ERROR);
         }
 #endif
 
-        if (useLibavifDefaultTuneMetric &&
-            aom_codec_control(&codec->internal->encoder, AOME_SET_TUNING, libavifDefaultTuneMetric) != AOM_CODEC_OK) {
-            aomDiagPrintf(codec->diag, "aom_codec_control(AOME_SET_TUNING)", &codec->internal->encoder);
-            return AVIF_RESULT_UNKNOWN_ERROR;
+        if (useLibavifDefaultTuneMetric) {
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AOME_SET_TUNING, libavifDefaultTuneMetric, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (!avifProcessAOMOptionsPostInit(codec, alpha)) {
             return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
@@ -1096,10 +1115,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
             // The encoder may produce integer overflows with 12-bit input when loop restoration is
             // enabled. See crbug.com/aomedia/42302587. This issue was fixed adequately in libaom
             // v3.15.2 by the fix for bug oss-fuzz:566951534.
-            if (aom_codec_control(&codec->internal->encoder, AV1E_SET_ENABLE_RESTORATION, 0) != AOM_CODEC_OK) {
-                aomDiagPrintf(codec->diag, "aom_codec_control(AV1E_SET_ENABLE_RESTORATION)", &codec->internal->encoder);
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_ENABLE_RESTORATION, 0, AVIF_RESULT_UNKNOWN_ERROR);
         }
     } else {
         avifBool dimensionsChanged = AVIF_FALSE;
@@ -1155,17 +1171,20 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
             }
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2) {
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_TILE_ROWS, tileRowsLog2);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_TILE_ROWS, tileRowsLog2, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_TILE_COLS_LOG2) {
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_TILE_COLUMNS, tileColsLog2);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_TILE_COLUMNS, tileColsLog2, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoderChanges & qualityChangedBit) {
             if ((cfg->rc_end_usage == AOM_CQ) || (cfg->rc_end_usage == AOM_Q)) {
-                aom_codec_control(&codec->internal->encoder, AOME_SET_CQ_LEVEL, quantizer);
+                AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AOME_SET_CQ_LEVEL, quantizer, AVIF_RESULT_UNKNOWN_ERROR);
             }
             avifBool lossless = (quantizer == AVIF_QUANTIZER_LOSSLESS);
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_LOSSLESS, lossless);
+            // TODO: Check this return value once switching from AOM_TUNE_IQ to lossless mid-stream works in libaom
+            // (AOM_TUNE_IQ enables chroma deltaq, causing AV1E_SET_LOSSLESS=1 to fail with AOM_CODEC_INVALID_PARAM, and
+            // clearing AV1E_SET_ENABLE_CHROMA_DELTAQ alone triggers an assertion in libaom's loopfilter_frame()).
+            (void)aom_codec_control(&codec->internal->encoder, AV1E_SET_LOSSLESS, lossless);
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_CODEC_SPECIFIC) {
             if (!avifProcessAOMOptionsPostInit(codec, alpha)) {
@@ -1182,7 +1201,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     if (encoder->extraLayerCount > 0) {
-        aom_codec_control(&codec->internal->encoder, AOME_SET_SPATIAL_LAYER_ID, codec->internal->currentLayer);
+        AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AOME_SET_SPATIAL_LAYER_ID, codec->internal->currentLayer, AVIF_RESULT_UNKNOWN_ERROR);
     }
 
     aom_scaling_mode_t aomScalingMode;
@@ -1194,7 +1213,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
     }
     if ((aomScalingMode.h_scaling_mode != AOME_NORMAL) || (aomScalingMode.v_scaling_mode != AOME_NORMAL)) {
         // AOME_SET_SCALEMODE only applies to next frame (layer), so we have to set it every time.
-        aom_codec_control(&codec->internal->encoder, AOME_SET_SCALEMODE, &aomScalingMode);
+        AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AOME_SET_SCALEMODE, &aomScalingMode, AVIF_RESULT_UNKNOWN_ERROR);
 
         // Check if we need to avoid a multithreading crash in loop restoration
         // code in libaom < 3.13.3 when the first layer of a layered image is
@@ -1202,7 +1221,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
         static const int aomVersion_3_13_3 = (3 << 16) | (13 << 8) | 3;
         if (aomVersion < aomVersion_3_13_3 && encoder->maxThreads > 1 && encoder->extraLayerCount > 0 &&
             codec->internal->currentLayer == 0) {
-            aom_codec_control(&codec->internal->encoder, AV1E_SET_ENABLE_RESTORATION, 0);
+            AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV1E_SET_ENABLE_RESTORATION, 0, AVIF_RESULT_UNKNOWN_ERROR);
         }
     }
 
@@ -1222,7 +1241,9 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
     // condition.
     avifBool aomImageAllocated = (image->width == 1) || (image->height == 1);
     if (aomImageAllocated) {
-        aom_img_alloc(&aomImage, codec->internal->aomFormat, image->width, image->height, 16);
+        if (!aom_img_alloc(&aomImage, codec->internal->aomFormat, image->width, image->height, 16)) {
+            return AVIF_RESULT_OUT_OF_MEMORY;
+        }
     } else {
         memset(&aomImage, 0, sizeof(aomImage));
         aomImage.fmt = codec->internal->aomFormat;
@@ -1331,7 +1352,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
         if (!aomCodecEncodeFinish(codec, output)) {
             return AVIF_RESULT_UNKNOWN_ERROR;
         }
-        aom_codec_destroy(&codec->internal->encoder);
+        aomCodecDestroy(&codec->internal->encoder);
         codec->internal->encoderInitialized = AVIF_FALSE;
     }
     if (encoder->extraLayerCount > 0) {
@@ -1340,7 +1361,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
     return AVIF_RESULT_OK;
 }
 
-static avifBool aomCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
+AVIF_NODISCARD static avifBool aomCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
 {
     if (!codec->internal->encoderInitialized) {
         return AVIF_TRUE;

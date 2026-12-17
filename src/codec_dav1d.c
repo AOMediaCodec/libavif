@@ -55,11 +55,11 @@ static void dav1dCodecDestroyInternal(avifCodec * codec)
     avifFree(codec->internal);
 }
 
-static avifBool dav1dCodecGetNextImage(struct avifCodec * codec,
-                                       const avifDecodeSample * sample,
-                                       avifBool alpha,
-                                       avifBool * isLimitedRangeAlpha,
-                                       avifImage * image)
+AVIF_NODISCARD static avifBool dav1dCodecGetNextImage(struct avifCodec * codec,
+                                                      const avifDecodeSample * sample,
+                                                      avifBool alpha,
+                                                      avifBool * isLimitedRangeAlpha,
+                                                      avifImage * image)
 {
     if (codec->internal->dav1dContext == NULL) {
         Dav1dSettings dav1dSettings;

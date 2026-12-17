@@ -23,11 +23,11 @@ static void gav1CodecDestroyInternal(avifCodec * codec)
     avifFree(codec->internal);
 }
 
-static avifBool gav1CodecGetNextImage(struct avifCodec * codec,
-                                      const avifDecodeSample * sample,
-                                      avifBool alpha,
-                                      avifBool * isLimitedRangeAlpha,
-                                      avifImage * image)
+AVIF_NODISCARD static avifBool gav1CodecGetNextImage(struct avifCodec * codec,
+                                                     const avifDecodeSample * sample,
+                                                     avifBool alpha,
+                                                     avifBool * isLimitedRangeAlpha,
+                                                     avifImage * image)
 {
     if (codec->internal->gav1Decoder == NULL) {
         codec->internal->gav1Settings.threads = codec->maxThreads;
