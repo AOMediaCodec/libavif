@@ -34,24 +34,49 @@ struct avifCodecInternal
     uint32_t currentLayer;
 };
 
+static void avmCodecDestroy(avm_codec_ctx_t * ctx)
+{
+    const avm_codec_err_t err = avm_codec_destroy(ctx);
+    assert(err == AVM_CODEC_OK);
+    (void)err;
+}
+
 static void avmCodecDestroyInternal(avifCodec * codec)
 {
     if (codec->internal->decoderInitialized) {
-        avm_codec_destroy(&codec->internal->decoder);
+        avmCodecDestroy(&codec->internal->decoder);
     }
 
     if (codec->internal->encoderInitialized) {
-        avm_codec_destroy(&codec->internal->encoder);
+        avmCodecDestroy(&codec->internal->encoder);
     }
 
     avifFree(codec->internal);
 }
 
-static avifBool avmCodecGetNextImage(struct avifCodec * codec,
-                                     const avifDecodeSample * sample,
-                                     avifBool alpha,
-                                     avifBool * isLimitedRangeAlpha,
-                                     avifImage * image)
+// Writes a libavm error code and error detail into diagnostics.
+static void avmDiagPrintf(avifDiagnostics * diag, const char * func, const avm_codec_ctx_t * ctx)
+{
+    const char * error = avm_codec_error(ctx);
+    const char * error_detail = avm_codec_error_detail(ctx);
+    avifDiagnosticsPrintf(diag, "%s failed: %s: %s", func, error, error_detail ? error_detail : "no error detail");
+}
+
+// Calls avm_codec_control() and returns ERR after logging diagnostics on failure.
+#define AVM_CHECK_CONTROL(DIAG, CTX, CTRL, VAL, ERR)                      \
+    do {                                                                  \
+        avm_codec_ctx_t * const ctx__ = (CTX);                            \
+        if (avm_codec_control(ctx__, (CTRL), (VAL)) != AVM_CODEC_OK) {    \
+            avmDiagPrintf((DIAG), "avm_codec_control(" #CTRL ")", ctx__); \
+            return (ERR);                                                 \
+        }                                                                 \
+    } while (0)
+
+AVIF_NODISCARD static avifBool avmCodecGetNextImage(struct avifCodec * codec,
+                                                    const avifDecodeSample * sample,
+                                                    avifBool alpha,
+                                                    avifBool * isLimitedRangeAlpha,
+                                                    avifImage * image)
 {
     assert(sample);
 
@@ -66,9 +91,7 @@ static avifBool avmCodecGetNextImage(struct avifCodec * codec,
         }
         codec->internal->decoderInitialized = AVIF_TRUE;
 
-        if (avm_codec_control(&codec->internal->decoder, AV2D_SET_OUTPUT_ALL_LAYERS, codec->allLayers)) {
-            return AVIF_FALSE;
-        }
+        AVM_CHECK_CONTROL(codec->diag, &codec->internal->decoder, AV2D_SET_OUTPUT_ALL_LAYERS, codec->allLayers, AVIF_FALSE);
         if (codec->operatingPoint != 0) {
             // Not implemented.
             return AVIF_FALSE;
@@ -224,7 +247,7 @@ static avifBool avmCodecGetNextImage(struct avifCodec * codec,
     return AVIF_TRUE;
 }
 
-static avm_img_fmt_t avifImageCalcAVMFmt(const avifImage * image, avifBool alpha)
+AVIF_NODISCARD static avm_img_fmt_t avifImageCalcAVMFmt(const avifImage * image, avifBool alpha)
 {
     avm_img_fmt_t fmt;
     if (alpha) {
@@ -262,7 +285,7 @@ struct avmOptionEnumList
     int val;
 };
 
-static avifBool avmOptionParseEnum(const char * str, const struct avmOptionEnumList * enums, int * val)
+AVIF_NODISCARD static avifBool avmOptionParseEnum(const char * str, const struct avmOptionEnumList * enums, int * val)
 {
     const struct avmOptionEnumList * listptr;
     long int rawval;
@@ -300,7 +323,7 @@ static const struct avmOptionEnumList endUsageEnum[] = { //
 
 // Returns true if <key> equals <name> or <prefix><name>, where <prefix> is "color:" or "alpha:"
 // or the abbreviated form "c:" or "a:".
-static avifBool avifKeyEqualsName(const char * key, const char * name, avifBool alpha)
+AVIF_NODISCARD static avifBool avifKeyEqualsName(const char * key, const char * name, avifBool alpha)
 {
     const char * prefix = alpha ? "alpha:" : "color:";
     size_t prefixLen = 6;
@@ -310,7 +333,7 @@ static avifBool avifKeyEqualsName(const char * key, const char * name, avifBool 
            (!strncmp(key, shortPrefix, shortPrefixLen) && !strcmp(key + shortPrefixLen, name));
 }
 
-static avifBool avifProcessAVMOptionsPreInit(avifCodec * codec, avifBool alpha, struct avm_codec_enc_cfg * cfg)
+AVIF_NODISCARD static avifBool avifProcessAVMOptionsPreInit(avifCodec * codec, avifBool alpha, struct avm_codec_enc_cfg * cfg)
 {
     for (uint32_t i = 0; i < codec->csOptions->count; ++i) {
         const avifCodecSpecificOption * entry = &codec->csOptions->entries[i];
@@ -326,7 +349,7 @@ static avifBool avifProcessAVMOptionsPreInit(avifCodec * codec, avifBool alpha, 
     return AVIF_TRUE;
 }
 
-static avifBool avifProcessAVMOptionsPostInit(avifCodec * codec, avifBool alpha)
+AVIF_NODISCARD static avifBool avifProcessAVMOptionsPostInit(avifCodec * codec, avifBool alpha)
 {
     for (uint32_t i = 0; i < codec->csOptions->count; ++i) {
         const avifCodecSpecificOption * entry = &codec->csOptions->entries[i];
@@ -383,7 +406,7 @@ static const struct avmScalingModeMapList scalingModeMap[] = {
 
 static const int scalingModeMapSize = sizeof(scalingModeMap) / sizeof(scalingModeMap[0]);
 
-static avifBool avifFindAVMScalingMode(const avifFraction * avifMode, AVM_SCALING_MODE * avmMode)
+AVIF_NODISCARD static avifBool avifFindAVMScalingMode(const avifFraction * avifMode, AVM_SCALING_MODE * avmMode)
 {
     avifFraction simplifiedFraction = *avifMode;
     avifFractionSimplify(&simplifiedFraction);
@@ -397,7 +420,7 @@ static avifBool avifFindAVMScalingMode(const avifFraction * avifMode, AVM_SCALIN
     return AVIF_FALSE;
 }
 
-static int avmMinQuantizer(uint32_t depth)
+AVIF_NODISCARD static int avmMinQuantizer(uint32_t depth)
 {
     if (depth == 10) {
         return -48;
@@ -409,7 +432,7 @@ static int avmMinQuantizer(uint32_t depth)
     return 0;
 }
 
-static avm_chroma_sample_position_t avifChromaSamplePositionToAVM(avifChromaSamplePosition csp)
+AVIF_NODISCARD static avm_chroma_sample_position_t avifChromaSamplePositionToAVM(avifChromaSamplePosition csp)
 {
     if (csp == AVIF_CHROMA_SAMPLE_POSITION_VERTICAL) {
         // CSP_LEFT: Horizontal offset 0, vertical offset 0.5
@@ -429,7 +452,7 @@ static avm_chroma_sample_position_t avifChromaSamplePositionToAVM(avifChromaSamp
 // Scales from aom's [0:63] to avm's [M:255], where M=0/-48/-96 for 8/10/12 bit.
 // See --min-qp help in
 // https://gitlab.com/AOMediaCodec/avm/-/blob/main/apps/avmenc.c
-static int avmScaleQuantizer(int quantizer, uint32_t depth)
+AVIF_NODISCARD static int avmScaleQuantizer(int quantizer, uint32_t depth)
 {
     if (depth == 10) {
         return AVIF_CLAMP((quantizer * (255 + 48) + 31) / 63 - 48, -48, 255);
@@ -444,7 +467,7 @@ static int avmScaleQuantizer(int quantizer, uint32_t depth)
 // Converts quality to avm's quantizer in the range of [M:255], where M=0/-48/-96 for 8/10/12 bit.
 // See --min-qp help in
 // https://gitlab.com/AOMediaCodec/avm/-/blob/main/apps/avmenc.c
-static int avmQualityToQuantizer(int quality, uint32_t depth)
+AVIF_NODISCARD static int avmQualityToQuantizer(int quality, uint32_t depth)
 {
     if (depth == 10) {
         return 255 - (quality * (255 + 48) + 50) / 100;
@@ -456,7 +479,7 @@ static int avmQualityToQuantizer(int quality, uint32_t depth)
     return 255 - (quality * 255 + 50) / 100;
 }
 
-static avifBool avmCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output);
+AVIF_NODISCARD static avifBool avmCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output);
 
 static avifResult avmCodecEncodeImage(avifCodec * codec,
                                       avifEncoder * encoder,
@@ -640,49 +663,33 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         codec->internal->encoderInitialized = AVIF_TRUE;
 
         if ((cfg->rc_end_usage == AVM_CQ) || (cfg->rc_end_usage == AVM_Q)) {
-            if (avm_codec_control(&codec->internal->encoder, AVME_SET_QP, quantizer) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AVME_SET_QP, quantizer, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (lossless) {
-            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_LOSSLESS, 1) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_LOSSLESS, 1, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoder->maxThreads > 1) {
-            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_ROW_MT, 1) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_ROW_MT, 1, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (tileRowsLog2 != 0) {
-            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_ROWS, tileRowsLog2) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_TILE_ROWS, tileRowsLog2, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (tileColsLog2 != 0) {
-            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_COLUMNS, tileColsLog2) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_TILE_COLUMNS, tileColsLog2, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoder->extraLayerCount > 0) {
             int layerCount = encoder->extraLayerCount + 1;
-            if (avm_codec_control(&codec->internal->encoder, AVME_SET_NUMBER_MLAYERS, layerCount) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AVME_SET_NUMBER_MLAYERS, layerCount, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (avmCpuUsed != -1) {
-            if (avm_codec_control(&codec->internal->encoder, AVME_SET_CPUUSED, avmCpuUsed) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AVME_SET_CPUUSED, avmCpuUsed, AVIF_RESULT_UNKNOWN_ERROR);
         }
 
         // Set color_config() in the sequence header OBU.
         if (alpha) {
             // AV1-AVIF specification, Section 4 "Auxiliary Image Items and Sequences":
             //   The color_range field in the Sequence Header OBU shall be set to 1.
-            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE, AVIF_RESULT_UNKNOWN_ERROR);
 
             // Keep the default AVM_CSP_UNSPECIFIED value.
 
@@ -698,18 +705,14 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             //   of the Sequence Header OBU in the AV1 Image Item Data.
             const avm_chroma_sample_position_t avmCsp = avifChromaSamplePositionToAVM(image->yuvChromaSamplePosition);
             if (avmCsp != AVM_CSP_UNSPECIFIED) {
-                if (avm_codec_control(&codec->internal->encoder, AV2E_SET_CHROMA_SAMPLE_POSITION, (int)avmCsp) != AVM_CODEC_OK) {
-                    return AVIF_RESULT_UNKNOWN_ERROR;
-                }
+                AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_CHROMA_SAMPLE_POSITION, (int)avmCsp, AVIF_RESULT_UNKNOWN_ERROR);
             }
 
             // AV1-ISOBMFF specification, Section 2.3.4:
             //   The value of full_range_flag in the 'colr' box SHALL match the color_range
             //   flag in the Sequence Header OBU.
             if (image->yuvRange != AVIF_RANGE_LIMITED) {
-                if (avm_codec_control(&codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE) != AVM_CODEC_OK) {
-                    return AVIF_RESULT_UNKNOWN_ERROR;
-                }
+                AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_COLOR_RANGE, AVM_CR_FULL_RANGE, AVIF_RESULT_UNKNOWN_ERROR);
             }
 
             // Section 2.3.4 of AV1-ISOBMFF says 'colr' with 'nclx' should be present and shall match CICP
@@ -730,9 +733,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
         if (!codec->internal->tuningSet) {
-            if (avm_codec_control(&codec->internal->encoder, AVME_SET_TUNING, AVM_TUNE_SSIM) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AVME_SET_TUNING, AVM_TUNE_SSIM, AVIF_RESULT_UNKNOWN_ERROR);
         }
     } else {
         avifBool dimensionsChanged = AVIF_FALSE;
@@ -790,24 +791,16 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
             }
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_TILE_ROWS_LOG2) {
-            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_ROWS, tileRowsLog2) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_TILE_ROWS, tileRowsLog2, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_TILE_COLS_LOG2) {
-            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_TILE_COLUMNS, tileColsLog2) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_TILE_COLUMNS, tileColsLog2, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoderChanges & qualityChangedBit) {
             if ((cfg->rc_end_usage == AVM_CQ) || (cfg->rc_end_usage == AVM_Q)) {
-                if (avm_codec_control(&codec->internal->encoder, AVME_SET_QP, quantizer) != AVM_CODEC_OK) {
-                    return AVIF_RESULT_UNKNOWN_ERROR;
-                }
+                AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AVME_SET_QP, quantizer, AVIF_RESULT_UNKNOWN_ERROR);
             }
-            if (avm_codec_control(&codec->internal->encoder, AV2E_SET_LOSSLESS, lossless) != AVM_CODEC_OK) {
-                return AVIF_RESULT_UNKNOWN_ERROR;
-            }
+            AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AV2E_SET_LOSSLESS, lossless, AVIF_RESULT_UNKNOWN_ERROR);
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_CODEC_SPECIFIC) {
             if (!avifProcessAVMOptionsPostInit(codec, alpha)) {
@@ -824,9 +817,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
     if (encoder->extraLayerCount > 0) {
-        if (avm_codec_control(&codec->internal->encoder, AVME_SET_MLAYER_ID, codec->internal->currentLayer) != AVM_CODEC_OK) {
-            return AVIF_RESULT_UNKNOWN_ERROR;
-        }
+        AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AVME_SET_MLAYER_ID, codec->internal->currentLayer, AVIF_RESULT_UNKNOWN_ERROR);
     }
 
     avm_scaling_mode_t avmScalingMode;
@@ -838,9 +829,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
     }
     if ((avmScalingMode.h_scaling_mode != AVME_NORMAL) || (avmScalingMode.v_scaling_mode != AVME_NORMAL)) {
         // AVME_SET_SCALEMODE only applies to next frame (layer), so we have to set it every time.
-        if (avm_codec_control(&codec->internal->encoder, AVME_SET_SCALEMODE, &avmScalingMode) != AVM_CODEC_OK) {
-            return AVIF_RESULT_UNKNOWN_ERROR;
-        }
+        AVM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AVME_SET_SCALEMODE, &avmScalingMode, AVIF_RESULT_UNKNOWN_ERROR);
     }
 
     avm_image_t avmImage;
@@ -1037,7 +1026,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
         if (!avmCodecEncodeFinish(codec, output)) {
             return AVIF_RESULT_UNKNOWN_ERROR;
         }
-        avm_codec_destroy(&codec->internal->encoder);
+        avmCodecDestroy(&codec->internal->encoder);
         codec->internal->encoderInitialized = AVIF_FALSE;
     }
     if (encoder->extraLayerCount > 0) {
@@ -1046,7 +1035,7 @@ static avifResult avmCodecEncodeImage(avifCodec * codec,
     return AVIF_RESULT_OK;
 }
 
-static avifBool avmCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
+AVIF_NODISCARD static avifBool avmCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
 {
     if (!codec->internal->encoderInitialized) {
         return AVIF_TRUE;
