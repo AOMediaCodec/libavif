@@ -78,6 +78,26 @@ TEST(ToFractionTest, RoundTrip) {
   TestRoundTrip(4.2e-10, kSmallTolerance);
 }
 
+// Values slightly below 1.0 whose closest rational approximation needs a
+// denominator larger than INT32_MAX. The numerator of a signed fraction must
+// still fit in int32_t.
+TEST(ToFractionTest, SignedNumeratorFitsInInt32) {
+  for (const double v :
+       {2147483648.0 / 2147483649.0, 3000000000.0 / 3000000001.0,
+        4000000000.0 / 4000000001.0, 0.99999999975}) {
+    for (const double multiplier : {1.0, -1.0}) {
+      const double v2 = v * multiplier;
+      avifSignedFraction fraction;
+      ASSERT_TRUE(avifDoubleToSignedFraction(v2, &fraction)) << v2;
+      ASSERT_NE(fraction.d, 0u) << v2;
+      EXPECT_EQ(fraction.n < 0, v2 < 0)
+          << "fraction.n " << fraction.n << " fraction.d " << fraction.d;
+      EXPECT_NEAR((double)fraction.n / fraction.d, v2, 1e-9)
+          << "fraction.n " << fraction.n << " fraction.d " << fraction.d;
+    }
+  }
+}
+
 // Tests the max difference between the fraction-ified value and the original
 // value, for a subset of values between 0.0 and UINT32_MAX.
 TEST(ToFractionTest, MaxDifference) {
