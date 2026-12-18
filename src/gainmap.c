@@ -83,11 +83,11 @@ avifResult avifRGBImageApplyGainMap(const avifRGBImage * baseImage,
 {
     avifDiagnosticsClearError(diag);
 
-    if (hdrHeadroom < 0.0f) {
+    if (isnan(hdrHeadroom) || hdrHeadroom < 0.0f) {
         avifDiagnosticsPrintf(diag, "hdrHeadroom should be >= 0, got %f", hdrHeadroom);
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    if (baseImage == NULL || gainMap == NULL || toneMappedImage == NULL) {
+    if (baseImage == NULL || baseImage->pixels == NULL || gainMap == NULL || toneMappedImage == NULL) {
         avifDiagnosticsPrintf(diag, "NULL input image");
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
@@ -338,6 +338,10 @@ avifResult avifImageApplyGainMap(const avifImage * baseImage,
 {
     avifDiagnosticsClearError(diag);
 
+    if (baseImage == NULL || gainMap == NULL || toneMappedImage == NULL) {
+        avifDiagnosticsPrintf(diag, "NULL input image");
+        return AVIF_RESULT_INVALID_ARGUMENT;
+    }
     if (baseImage->icc.size > 0 || gainMap->altICC.size > 0) {
         avifDiagnosticsPrintf(diag, "Tone mapping for images with ICC profiles is not supported");
         return AVIF_RESULT_NOT_IMPLEMENTED;
@@ -556,7 +560,9 @@ avifResult avifRGBImageComputeGainMap(const avifRGBImage * baseRgbImage,
 {
     avifDiagnosticsClearError(diag);
 
-    AVIF_CHECKERR(baseRgbImage != NULL && altRgbImage != NULL && gainMap != NULL && gainMap->image != NULL, AVIF_RESULT_INVALID_ARGUMENT);
+    AVIF_CHECKERR(baseRgbImage != NULL && baseRgbImage->pixels != NULL && altRgbImage != NULL && altRgbImage->pixels != NULL &&
+                      gainMap != NULL && gainMap->image != NULL,
+                  AVIF_RESULT_INVALID_ARGUMENT);
     if (baseRgbImage->width != altRgbImage->width || baseRgbImage->height != altRgbImage->height) {
         avifDiagnosticsPrintf(diag, "Both images should have the same dimensions");
         return AVIF_RESULT_INVALID_ARGUMENT;
