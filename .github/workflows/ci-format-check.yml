@@ -199,6 +199,12 @@ jobs:
                       android_jni/*)
                         enable_jobs android_emulator_tests
                         ;;
+                      *avm*|*av2*|src/obu.c)
+                        enable_jobs linux_static_av2
+                        ;;
+                      *gav1*|*rav1e*|*svt*)
+                        enable_jobs linux_static
+                        ;;
                     esac
                     ;;
                 esac
