@@ -393,7 +393,7 @@ static avifResult avifProcessAVMOptionsPostInit(avifCodec * codec, avifBool alph
         if (strchr(key, '=') != NULL) {
             return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
-        if (codec->internal->retainedOptionValues.elementSize == 0 &&
+        if (codec->internal->retainedOptionValues.capacity == 0 &&
             !avifArrayCreate(&codec->internal->retainedOptionValues, sizeof(char *), 4)) {
             return AVIF_RESULT_OUT_OF_MEMORY;
         }
