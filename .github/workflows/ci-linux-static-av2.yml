@@ -34,6 +34,7 @@ jobs:
           gcc-version: ${{ matrix.gcc }}
           libjpeg-turbo: "SYSTEM"
           libyuv: "LOCAL"
+          use-lld: true
           zlibpng: "SYSTEM"
 
       - name: Prepare libavif (cmake)
@@ -51,6 +52,7 @@ jobs:
           -DAVIF_LIBSHARPYUV=LOCAL
           -DAVIF_BUILD_EXAMPLES=ON -DAVIF_BUILD_APPS=ON
           -DAVIF_BUILD_TESTS=ON -DAVIF_GTEST=LOCAL
+          -DAVIF_ENABLE_NODISCARD=ON
           -DAVIF_ENABLE_WERROR=ON
       - name: Build libavif
         run: cmake --build build --config Release --parallel

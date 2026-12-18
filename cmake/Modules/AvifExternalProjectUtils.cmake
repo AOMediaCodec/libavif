@@ -40,7 +40,27 @@ function(avif_fetchcontent_makeavailable_cmake name)
         set(BUILD_SHARED_LIBS OFF)
         set(BUILD_TESTING OFF)
 
+        # Build FetchContent dependencies with Release flags in single-config Debug builds
+        # (matching ext/*.cmd, LocalDav1d.cmake, and LocalJpeg.cmake) to keep debug tests
+        # fast and avoid bloating static links and caches with third-party debug info.
+        # Skip MSVC where mixing /RTC1 or debug CRTs with Release flags is invalid.
+        if(NOT MSVC AND NOT CMAKE_CONFIGURATION_TYPES)
+            set(CMAKE_POLICY_DEFAULT_CMP0126 NEW)
+            set(CMAKE_C_FLAGS_DEBUG "${CMAKE_C_FLAGS_RELEASE}")
+            set(CMAKE_CXX_FLAGS_DEBUG "${CMAKE_CXX_FLAGS_RELEASE}")
+            set(CMAKE_ASM_FLAGS_DEBUG "${CMAKE_ASM_FLAGS_RELEASE}")
+            if(CMAKE_BUILD_TYPE STREQUAL "Debug")
+                set(_avif_build_type_orig "${CMAKE_BUILD_TYPE}")
+                set(CMAKE_BUILD_TYPE Release CACHE INTERNAL "")
+            endif()
+        endif()
+
         FetchContent_MakeAvailable(${name})
+
+        if(DEFINED _avif_build_type_orig)
+            set(CMAKE_BUILD_TYPE "${_avif_build_type_orig}" CACHE STRING "" FORCE)
+            unset(_avif_build_type_orig)
+        endif()
 
         if(ANDROID_ABI)
             set(${name}_BINARY_DIR "${${name}_BINARY_DIR}/${ANDROID_ABI}")
