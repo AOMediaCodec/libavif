@@ -121,6 +121,12 @@ set_local_or_system_option(
 
 option(AVIF_BUILD_APPS "Build avif apps." OFF)
 option(AVIF_BUILD_TESTS "Build avif tests." OFF)
+option(AVIF_ENABLE_LINUX_RELEASE_HARDENING "Enable full RELRO and Fortify for the standalone Linux release apps." OFF)
+if(AVIF_ENABLE_LINUX_RELEASE_HARDENING AND (NOT CMAKE_SYSTEM_NAME STREQUAL "Linux" OR NOT AVIF_BUILD_APPS OR BUILD_SHARED_LIBS))
+    message(
+        FATAL_ERROR "AVIF_ENABLE_LINUX_RELEASE_HARDENING requires a Linux build with AVIF_BUILD_APPS=ON and BUILD_SHARED_LIBS=OFF."
+    )
+endif()
 option(
     AVIF_ENABLE_COMPLIANCE_WARDEN
     "Check all avifEncoderFinish() output for AVIF specification compliance. Depends on gpac/ComplianceWarden which can be added with ext/compliance_warden.sh"
@@ -760,6 +766,15 @@ if(AVIF_BUILD_APPS)
     if(AVIF_LIBYUV_ENABLED)
         target_compile_definitions(avifgainmaputil PRIVATE -DAVIF_LIBYUV_ENABLED=1)
         target_link_libraries(avifgainmaputil yuv::yuv)
+    endif()
+
+    if(AVIF_ENABLE_LINUX_RELEASE_HARDENING)
+        foreach(target avif_obj avif_apps avifenc avifdec avifgainmaputil)
+            target_compile_definitions(${target} PRIVATE _FORTIFY_SOURCE=3)
+        endforeach()
+        foreach(target avifenc avifdec avifgainmaputil)
+            target_link_options(${target} PRIVATE "LINKER:-z,relro,-z,now")
+        endforeach()
     endif()
 
     if(NOT SKIP_INSTALL_APPS AND NOT SKIP_INSTALL_ALL)
