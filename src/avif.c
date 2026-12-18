@@ -447,43 +447,56 @@ avifResult avifImageAllocatePlanes(avifImage * image, avifPlanesFlags planes)
         avifPixelFormatInfo info;
         avifGetPixelFormatInfo(image->yuvFormat, &info);
 
-        image->imageOwnsYUVPlanes = AVIF_TRUE;
-        if (!image->yuvPlanes[AVIF_CHAN_Y]) {
-            image->yuvPlanes[AVIF_CHAN_Y] = (uint8_t *)avifAlloc(fullSize);
-            if (!image->yuvPlanes[AVIF_CHAN_Y]) {
-                return AVIF_RESULT_OUT_OF_MEMORY;
-            }
-            image->yuvRowBytes[AVIF_CHAN_Y] = fullRowBytes;
+        const avifBool hasY = (image->yuvPlanes[AVIF_CHAN_Y] != NULL);
+        const avifBool hasU = (image->yuvPlanes[AVIF_CHAN_U] != NULL);
+        const avifBool hasV = (image->yuvPlanes[AVIF_CHAN_V] != NULL);
+        const avifBool hasAllYUVPlanes = hasY && (info.monochrome || (hasU && hasV));
+        const avifBool hasAnyYUVPlane = hasY || hasU || hasV;
+
+        if (!image->imageOwnsYUVPlanes && hasAnyYUVPlane && !hasAllYUVPlanes) {
+            // Cannot mix caller-owned and library-owned YUV planes because ownership is tracked by a single flag.
+            return AVIF_RESULT_INVALID_ARGUMENT;
         }
 
-        if (!info.monochrome) {
-            // Intermediary computation as 64 bits in case width or height is exactly UINT32_MAX.
-            const uint32_t shiftedW = (uint32_t)(((uint64_t)image->width + info.chromaShiftX) >> info.chromaShiftX);
-            const uint32_t shiftedH = (uint32_t)(((uint64_t)image->height + info.chromaShiftY) >> info.chromaShiftY);
+        if (!hasAllYUVPlanes) {
+            image->imageOwnsYUVPlanes = AVIF_TRUE;
+            if (!image->yuvPlanes[AVIF_CHAN_Y]) {
+                image->yuvPlanes[AVIF_CHAN_Y] = (uint8_t *)avifAlloc(fullSize);
+                if (!image->yuvPlanes[AVIF_CHAN_Y]) {
+                    return AVIF_RESULT_OUT_OF_MEMORY;
+                }
+                image->yuvRowBytes[AVIF_CHAN_Y] = fullRowBytes;
+            }
 
-            // These are less than or equal to fullRowBytes/fullSize. No need to check overflows.
-            const uint32_t uvRowBytes = channelSize * shiftedW;
-            const size_t uvSize = (size_t)uvRowBytes * shiftedH;
+            if (!info.monochrome) {
+                // Intermediary computation as 64 bits in case width or height is exactly UINT32_MAX.
+                const uint32_t shiftedW = (uint32_t)(((uint64_t)image->width + info.chromaShiftX) >> info.chromaShiftX);
+                const uint32_t shiftedH = (uint32_t)(((uint64_t)image->height + info.chromaShiftY) >> info.chromaShiftY);
 
-            for (int uvPlane = AVIF_CHAN_U; uvPlane <= AVIF_CHAN_V; ++uvPlane) {
-                if (!image->yuvPlanes[uvPlane]) {
-                    image->yuvPlanes[uvPlane] = (uint8_t *)avifAlloc(uvSize);
+                // These are less than or equal to fullRowBytes/fullSize. No need to check overflows.
+                const uint32_t uvRowBytes = channelSize * shiftedW;
+                const size_t uvSize = (size_t)uvRowBytes * shiftedH;
+
+                for (int uvPlane = AVIF_CHAN_U; uvPlane <= AVIF_CHAN_V; ++uvPlane) {
                     if (!image->yuvPlanes[uvPlane]) {
-                        return AVIF_RESULT_OUT_OF_MEMORY;
+                        image->yuvPlanes[uvPlane] = (uint8_t *)avifAlloc(uvSize);
+                        if (!image->yuvPlanes[uvPlane]) {
+                            return AVIF_RESULT_OUT_OF_MEMORY;
+                        }
+                        image->yuvRowBytes[uvPlane] = uvRowBytes;
                     }
-                    image->yuvRowBytes[uvPlane] = uvRowBytes;
                 }
             }
         }
     }
     if (planes & AVIF_PLANES_A) {
-        image->imageOwnsAlphaPlane = AVIF_TRUE;
         if (!image->alphaPlane) {
             image->alphaPlane = (uint8_t *)avifAlloc(fullSize);
             if (!image->alphaPlane) {
                 return AVIF_RESULT_OUT_OF_MEMORY;
             }
             image->alphaRowBytes = fullRowBytes;
+            image->imageOwnsAlphaPlane = AVIF_TRUE;
         }
     }
     return AVIF_RESULT_OK;

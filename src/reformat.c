@@ -524,24 +524,31 @@ avifResult avifImageRGBToYUV(avifImage * image, const avifRGBImage * rgb)
         // Set the chroma planes, if any, to the half value.
         avifPixelFormatInfo info;
         avifGetPixelFormatInfo(image->yuvFormat, &info);
+        const uint32_t shiftedW = (uint32_t)(((uint64_t)image->width + info.chromaShiftX) >> info.chromaShiftX);
         const uint32_t shiftedH = (uint32_t)(((uint64_t)image->height + info.chromaShiftY) >> info.chromaShiftY);
         const int half = 1 << (image->depth - 1);
         if (image->yuvPlanes[AVIF_CHAN_U]) {
             uint8_t * uPlane = image->yuvPlanes[AVIF_CHAN_U];
             const size_t uRowBytes = image->yuvRowBytes[AVIF_CHAN_U];
-            if (state.yuv.channelBytes > 1) {
-                avifMemset16(uPlane, half, shiftedH * uRowBytes / 2);
-            } else {
-                memset(uPlane, half, shiftedH * uRowBytes);
+            for (uint32_t j = 0; j < shiftedH; ++j) {
+                uint8_t * uRow = &uPlane[j * uRowBytes];
+                if (state.yuv.channelBytes > 1) {
+                    avifMemset16(uRow, half, shiftedW);
+                } else {
+                    memset(uRow, half, shiftedW);
+                }
             }
         }
         if (image->yuvPlanes[AVIF_CHAN_V]) {
             uint8_t * vPlane = image->yuvPlanes[AVIF_CHAN_V];
             const size_t vRowBytes = image->yuvRowBytes[AVIF_CHAN_V];
-            if (state.yuv.channelBytes > 1) {
-                avifMemset16(vPlane, half, shiftedH * vRowBytes / 2);
-            } else {
-                memset(vPlane, half, shiftedH * vRowBytes);
+            for (uint32_t j = 0; j < shiftedH; ++j) {
+                uint8_t * vRow = &vPlane[j * vRowBytes];
+                if (state.yuv.channelBytes > 1) {
+                    avifMemset16(vRow, half, shiftedW);
+                } else {
+                    memset(vRow, half, shiftedW);
+                }
             }
         }
     }
