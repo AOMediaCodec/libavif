@@ -41,20 +41,31 @@ jobs:
       - uses: ./.github/actions/setup-linux
         if: runner.os == 'Linux'
         with:
+          argparse: "SYSTEM"
           codec-aom: "SYSTEM"
           codec-dav1d: "SYSTEM"
+          codec-libgav1: "SYSTEM"
+          codec-rav1e: "SYSTEM"
+          codec-svt: "SYSTEM"
           extra-cache-key: ${{ matrix.case }}
+          gtest: "SYSTEM"
           libjpeg-turbo: "SYSTEM"
+          libsharpyuv: "SYSTEM"
+          libxml2: "SYSTEM"
           libyuv: "SYSTEM"
           zlibpng: "SYSTEM"
       - uses: ./.github/actions/setup-windows
         id: windows_setup
         if: runner.os == 'Windows'
         with:
+          argparse: "SYSTEM"
           codec-aom: "SYSTEM"
           codec-dav1d: "SYSTEM"
+          codec-rav1e: "SYSTEM"
+          codec-svt: "SYSTEM"
           extra-cache-key: ${{ matrix.case }}
           libjpeg-turbo: "SYSTEM"
+          libxml2: "SYSTEM"
           libyuv: "SYSTEM"
           zlibpng: "SYSTEM"
 
@@ -89,16 +100,18 @@ jobs:
         run: >
           cmake ${{ steps.windows_setup.outputs.vcpkg-cmake-config }} -G Ninja -S . -B build
           -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
-          -DAVIF_CODEC_AOM=SYSTEM
-          -DAVIF_CODEC_AOM_DECODE=OFF -DAVIF_CODEC_AOM_ENCODE=ON
-          -DAVIF_CODEC_DAV1D=SYSTEM
+          -DAVIF_ARGPARSE=SYSTEM
+          -DAVIF_CODEC_AOM=SYSTEM -DAVIF_CODEC_DAV1D=SYSTEM
+          -DAVIF_CODEC_LIBGAV1=${{ runner.os == 'Linux' && 'SYSTEM' || 'OFF' }}
+          -DAVIF_CODEC_RAV1E=SYSTEM -DAVIF_CODEC_SVT=SYSTEM
+          -DAVIF_LIBSHARPYUV=${{ runner.os == 'Linux' && 'SYSTEM' || 'OFF' }}
+          -DAVIF_LIBXML2=SYSTEM
           -DAVIF_BUILD_EXAMPLES=ON -DAVIF_BUILD_APPS=ON
-          -DAVIF_BUILD_TESTS=ON -DAVIF_GTEST=LOCAL
+          -DAVIF_BUILD_TESTS=ON -DAVIF_GTEST=${{ runner.os == 'Linux' && 'SYSTEM' || 'LOCAL' }}
           -DAVIF_BUILD_GDK_PIXBUF=ON -DCMAKE_INSTALL_PREFIX=./build/install
+          -DAVIF_ENABLE_EXPERIMENTAL_MINI=ON
+          -DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON
           -DAVIF_ENABLE_WERROR=ON ${{ env.AVIF_CMAKE_C_COMPILER}} ${{ env.AVIF_CMAKE_CXX_COMPILER }}
           ${{ env.CMAKE_AVIF_FLAGS }}
       - name: Build libavif
         run: cmake --build build --config Release --parallel
-      - name: Run AVIF Tests
-        working-directory: ./build
-        run: ctest -j $(getconf _NPROCESSORS_ONLN) --output-on-failure

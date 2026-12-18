@@ -105,7 +105,7 @@ else()
         avif_fetchcontent_makeavailable_cmake(libaom)
 
         set(_aom_config RELEASE)
-        if(CMAKE_BUILD_TYPE)
+        if(CMAKE_BUILD_TYPE AND NOT (NOT MSVC AND NOT CMAKE_CONFIGURATION_TYPES AND CMAKE_BUILD_TYPE STREQUAL "Debug"))
             string(TOUPPER ${CMAKE_BUILD_TYPE} _aom_config)
         endif()
         list(LENGTH CMAKE_CONFIGURATION_TYPES num_configs)

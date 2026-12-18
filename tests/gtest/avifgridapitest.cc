@@ -267,6 +267,7 @@ TEST(GridApiTest, ColorAlphaGridExceeding16BitItemIDs) {
   // Worst quality to keep the encoding of the 65536 cells as fast as possible.
   encoder->speed = AVIF_SPEED_FASTEST;
   encoder->quality = AVIF_QUALITY_WORST;
+  encoder->qualityAlpha = AVIF_QUALITY_WORST;
   ASSERT_EQ(avifEncoderAddImageGrid(encoder.get(), /*gridCols=*/128,
                                     /*gridRows=*/256, cell_image_ptrs.data(),
                                     AVIF_ADD_IMAGE_FLAG_SINGLE),

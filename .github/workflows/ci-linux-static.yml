@@ -35,6 +35,7 @@ jobs:
           libjpeg-turbo: "SYSTEM"
           libxml2: "LOCAL"
           libyuv: "LOCAL"
+          use-lld: true
           zlibpng: "SYSTEM"
 
       - name: Prepare libavif (cmake)
@@ -53,6 +54,8 @@ jobs:
           -DAVIF_ENABLE_WERROR=ON
       - name: Build libavif
         run: cmake --build build --config ${{ matrix.build-type }} --parallel
+      - name: Show sccache stats
+        run: sccache --show-stats
       - name: Run AVIF Tests
         working-directory: ./build
         run: ctest -j $(getconf _NPROCESSORS_ONLN) --output-on-failure
