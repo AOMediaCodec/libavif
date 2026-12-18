@@ -120,5 +120,119 @@ INSTANTIATE_TEST_SUITE_P(All, SvtAv1Test,
                              AVIF_QUALITY_DEFAULT, AVIF_QUALITY_WORST,
                              AVIF_QUALITY_BEST - 1, AVIF_QUALITY_LOSSLESS)));
 
+TEST(SvtAv1ErrorRecoveryTest, InvalidOptionThenFinishAndDestroy) {
+  ASSERT_NE(avifCodecName(AVIF_CODEC_CHOICE_SVT, AVIF_CODEC_FLAG_CAN_ENCODE),
+            nullptr);
+
+  ImagePtr image =
+      testutil::CreateImage(/*width=*/64, /*height=*/64, /*depth=*/8,
+                            AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->codecChoice = AVIF_CODEC_CHOICE_SVT;
+  ASSERT_EQ(avifEncoderSetCodecSpecificOption(encoder.get(),
+                                              "invalid-option-name", "1"),
+            AVIF_RESULT_OK);
+
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), image.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION);
+
+  testutil::AvifRwData encoded;
+  EXPECT_NE(avifEncoderFinish(encoder.get(), &encoded), AVIF_RESULT_OK);
+}
+
+TEST(SvtAv1ErrorRecoveryTest, InvalidOptionThenRetryAddImage) {
+  ASSERT_NE(avifCodecName(AVIF_CODEC_CHOICE_SVT, AVIF_CODEC_FLAG_CAN_ENCODE),
+            nullptr);
+
+  ImagePtr image =
+      testutil::CreateImage(/*width=*/64, /*height=*/64, /*depth=*/8,
+                            AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->codecChoice = AVIF_CODEC_CHOICE_SVT;
+  ASSERT_EQ(avifEncoderSetCodecSpecificOption(encoder.get(),
+                                              "invalid-option-name", "1"),
+            AVIF_RESULT_OK);
+
+  EXPECT_EQ(
+      avifEncoderAddImage(encoder.get(), image.get(),
+                          /*durationInTimescales=*/1, AVIF_ADD_IMAGE_FLAG_NONE),
+      AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION);
+
+  // Removing the invalid option and retrying must re-initialize cleanly rather
+  // than sending a picture to an uninitialized SVT-AV1 handle.
+  ASSERT_EQ(avifEncoderSetCodecSpecificOption(encoder.get(),
+                                              "invalid-option-name", nullptr),
+            AVIF_RESULT_OK);
+  EXPECT_EQ(
+      avifEncoderAddImage(encoder.get(), image.get(),
+                          /*durationInTimescales=*/1, AVIF_ADD_IMAGE_FLAG_NONE),
+      AVIF_RESULT_OK);
+
+  testutil::AvifRwData encoded;
+  EXPECT_EQ(avifEncoderFinish(encoder.get(), &encoded), AVIF_RESULT_OK);
+  EXPECT_GT(encoded.size, 0u);
+}
+
+TEST(SvtAv1ErrorRecoveryTest, SetParameterFailureThenFinishAndDestroy) {
+  ASSERT_NE(avifCodecName(AVIF_CODEC_CHOICE_SVT, AVIF_CODEC_FLAG_CAN_ENCODE),
+            nullptr);
+
+  // SVT-AV1 only supports 8-bit and 10-bit; 12-bit fails in
+  // svt_av1_enc_set_parameter().
+  ImagePtr image =
+      testutil::CreateImage(/*width=*/64, /*height=*/64, /*depth=*/12,
+                            AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->codecChoice = AVIF_CODEC_CHOICE_SVT;
+
+  EXPECT_NE(avifEncoderAddImage(encoder.get(), image.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_OK);
+
+  testutil::AvifRwData encoded;
+  EXPECT_NE(avifEncoderFinish(encoder.get(), &encoded), AVIF_RESULT_OK);
+}
+
+TEST(SvtAv1ErrorRecoveryTest, EarlyFailureNullHandleThenFinish) {
+  ASSERT_NE(avifCodecName(AVIF_CODEC_CHOICE_SVT, AVIF_CODEC_FLAG_CAN_ENCODE),
+            nullptr);
+
+  ImagePtr image =
+      testutil::CreateImage(/*width=*/64, /*height=*/64, /*depth=*/8,
+                            AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->codecChoice = AVIF_CODEC_CHOICE_SVT;
+  // SVT-AV1 rejects layered encoding before svt_av1_enc_init_handle(), leaving
+  // codec->internal->svt_encoder NULL while items have been created.
+  encoder->extraLayerCount = 1;
+
+  EXPECT_EQ(
+      avifEncoderAddImage(encoder.get(), image.get(),
+                          /*durationInTimescales=*/1, AVIF_ADD_IMAGE_FLAG_NONE),
+      AVIF_RESULT_NOT_IMPLEMENTED);
+
+  testutil::AvifRwData encoded;
+  EXPECT_NE(avifEncoderFinish(encoder.get(), &encoded), AVIF_RESULT_OK);
+}
+
 }  // namespace
 }  // namespace avif
