@@ -230,5 +230,20 @@ TEST(AvifAllocTest, RWDataReallocShrinkToZeroSucceeds) {
   avifRWDataFree(&raw);
 }
 
+TEST(AllocationTest, FreePlanesWithFormatNone) {
+  ImagePtr image(avifImageCreate(16, 16, 8, AVIF_PIXEL_FORMAT_YUV420));
+  ASSERT_NE(image, nullptr);
+  ASSERT_EQ(avifImageAllocatePlanes(image.get(), AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  ASSERT_NE(image->yuvPlanes[AVIF_CHAN_Y], nullptr);
+
+  image->yuvFormat = AVIF_PIXEL_FORMAT_NONE;
+  avifImageFreePlanes(image.get(), AVIF_PLANES_YUV);
+  EXPECT_EQ(image->yuvPlanes[AVIF_CHAN_Y], nullptr);
+  EXPECT_EQ(image->yuvPlanes[AVIF_CHAN_U], nullptr);
+  EXPECT_EQ(image->yuvPlanes[AVIF_CHAN_V], nullptr);
+  EXPECT_FALSE(image->imageOwnsYUVPlanes);
+}
+
 }  // namespace
 }  // namespace avif

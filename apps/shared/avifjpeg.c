@@ -970,14 +970,15 @@ avifBool avifJPEGParseGainMapXMP(const uint8_t * xmpData, size_t xmpSize, avifGa
 }
 
 // Parses an MPF (Multi-Picture File) JPEG metadata segment to find the location of other
-// images, and decodes the gain map image (as determined by having gain map XMP metadata) into 'avif'.
+// images, and decodes the gain map image (as determined by having gain map XMP metadata) into a
+// newly allocated image returned in '*avifOut'.
 // See CIPA DC-007-Translation-2021 Multi-Picture Format at https://www.cipa.jp/e/std/std-sec.html,
 // (in particular Figures 1 to 6) and https://developer.android.com/media/platform/hdr-image-format.
 // Returns AVIF_FALSE if no gain map was found.
 static avifBool avifJPEGExtractGainMapImageFromMpf(FILE * f,
                                                    uint32_t sizeLimit,
                                                    const avifROData * segmentData,
-                                                   avifImage * avif,
+                                                   avifImage ** avifOut,
                                                    avifChromaDownsampling chromaDownsampling)
 {
     size_t offset = 0;
@@ -1075,27 +1076,38 @@ static avifBool avifJPEGExtractGainMapImageFromMpf(FILE * f,
         if (fseek(f, imageDataOffset, SEEK_SET) != 0) {
             return AVIF_FALSE;
         }
-        // Read the image and check its XMP to see if it's a gain map.
+        // Read the image into a fresh avifImage and check its XMP to see if it's a gain map.
+        // Using a fresh image per MPF entry ensures planes and metadata from a previous
+        // non-gain-map entry cannot leak into or alias the next entry.
         // NOTE we decode all additional images until a gain map is found, even if some might not
         // be gain maps. This could be fixed by having a helper function to get just the XMP without
         // decoding the whole image.
-        if (!avifJPEGReadInternal(f,
-                                  "gain map",
-                                  avif,
-                                  /*requestedFormat=*/AVIF_PIXEL_FORMAT_NONE, // automatic
-                                  /*requestedDepth=*/0,                       // automatic
-                                  chromaDownsampling,
-                                  /*ignoreColorProfile=*/AVIF_TRUE,
-                                  /*ignoreExif=*/AVIF_TRUE,
-                                  /*ignoreXMP=*/AVIF_FALSE,
-                                  /*ignoreGainMap=*/AVIF_TRUE,
-                                  sizeLimit,
-                                  /*headerOnly=*/AVIF_FALSE)) {
-            continue;
+        avifImage * candidate = avifImageCreateEmpty();
+        if (!candidate) {
+            fprintf(stderr, "Warning: out of memory when reading gain map\n");
+            return AVIF_FALSE;
         }
-        if (avifJPEGHasGainMapXMPNode(avif->xmp.data, avif->xmp.size, NULL)) {
+        // Set jpeg native matrix coefficients to allow copying YUV values directly.
+        candidate->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT601;
+        assert(avifJPEGHasCompatibleMatrixCoefficients(candidate->matrixCoefficients));
+
+        if (avifJPEGReadInternal(f,
+                                 "gain map",
+                                 candidate,
+                                 /*requestedFormat=*/AVIF_PIXEL_FORMAT_NONE, // automatic
+                                 /*requestedDepth=*/0,                       // automatic
+                                 chromaDownsampling,
+                                 /*ignoreColorProfile=*/AVIF_TRUE,
+                                 /*ignoreExif=*/AVIF_TRUE,
+                                 /*ignoreXMP=*/AVIF_FALSE,
+                                 /*ignoreGainMap=*/AVIF_TRUE,
+                                 sizeLimit,
+                                 /*headerOnly=*/AVIF_FALSE) &&
+            avifJPEGHasGainMapXMPNode(candidate->xmp.data, candidate->xmp.size, NULL)) {
+            *avifOut = candidate;
             return AVIF_TRUE;
         }
+        avifImageDestroy(candidate);
     }
 
     return AVIF_FALSE;
@@ -1135,24 +1147,15 @@ static avifBool avifJPEGExtractGainMapImage(FILE * f,
         // MPF segment whose offset to return.
         if ((marker->marker == (JPEG_APP0 + 2)) && (marker->data_length > tagMpf.size) &&
             !memcmp(marker->data, tagMpf.data, tagMpf.size)) {
-            avifImage * image = avifImageCreateEmpty();
-            if (!image) {
-                fprintf(stderr, "Warning: out of memory when reading gain map\n");
-                return AVIF_FALSE;
-            }
-            // Set jpeg native matrix coefficients to allow copying YUV values directly.
-            image->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_BT601;
-            assert(avifJPEGHasCompatibleMatrixCoefficients(image->matrixCoefficients));
-
+            avifImage * image = NULL;
             const avifROData mpfData = { (const uint8_t *)marker->data + tagMpf.size, marker->data_length - tagMpf.size };
-            if (!avifJPEGExtractGainMapImageFromMpf(f, sizeLimit, &mpfData, image, chromaDownsampling)) {
+            if (!avifJPEGExtractGainMapImageFromMpf(f, sizeLimit, &mpfData, &image, chromaDownsampling)) {
                 if (f == stdin) {
                     // Not supported because fseek doesn't work on stdin.
                     fprintf(stderr, "Warning: gain map transcoding is not supported with stdin\n");
                 } else if (expectIsoGainMap) {
                     fprintf(stderr, "Note: XMP metadata indicated the presence of a gain map, but it could not be found or decoded\n");
                 }
-                avifImageDestroy(image);
                 return AVIF_FALSE;
             }
 
@@ -1411,6 +1414,7 @@ static avifBool avifJPEGReadInternal(FILE * f,
         goto cleanup;
     }
 
+    avifImageFreePlanes(avif, AVIF_PLANES_ALL); // Free planes in case they were already allocated.
     if (avifJPEGReadCopy(avif, sizeLimit, &cinfo)) {
         // JPEG pixels were successfully copied without conversion. Notify the enduser.
 
@@ -1687,6 +1691,7 @@ static avifBool avifJPEGReadInternal(FILE * f,
                 // The base image's ICC should also apply to the alternage image.
                 if (avifRWDataSet(&gainMap->altICC, avif->icc.data, avif->icc.size) != AVIF_RESULT_OK) {
                     fprintf(stderr, "Setting gain map ICC profile failed: out of memory\n");
+                    avifGainMapDestroy(gainMap);
                     goto cleanup;
                 }
             }
