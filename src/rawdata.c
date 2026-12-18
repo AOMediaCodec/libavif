@@ -28,8 +28,17 @@ avifResult avifRWDataRealloc(avifRWData * raw, size_t newSize)
 avifResult avifRWDataSet(avifRWData * raw, const uint8_t * data, size_t len)
 {
     if (len) {
-        AVIF_CHECKRES(avifRWDataRealloc(raw, len));
-        memcpy(raw->data, data, len);
+        AVIF_CHECKERR(data != NULL, AVIF_RESULT_INVALID_ARGUMENT);
+        if (raw->size == len) {
+            memmove(raw->data, data, len);
+        } else {
+            uint8_t * newData = (uint8_t *)avifAlloc(len);
+            AVIF_CHECKERR(newData, AVIF_RESULT_OUT_OF_MEMORY);
+            memcpy(newData, data, len);
+            avifFree(raw->data);
+            raw->data = newData;
+            raw->size = len;
+        }
     } else {
         avifRWDataFree(raw);
     }
