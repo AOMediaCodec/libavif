@@ -2,8 +2,11 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 #include <array>
+#include <cstdint>
 #include <iostream>
+#include <memory>
 #include <ostream>
+#include <string>
 
 #include "avif/avif.h"
 #include "aviftest_helpers.h"
@@ -132,6 +135,54 @@ TEST(IoStatsTest, GridAnimation) {
   ASSERT_FALSE(GetIoStatsFromEncode(io_stats, AVIF_QUALITY_BEST,
                                     AVIF_QUALITY_BEST, /*translucent=*/false,
                                     /*num_frames=*/3, /*encode_as_grid=*/true));
+}
+
+TEST(IoReaderTest, MemoryReaderValidation) {
+  EXPECT_EQ(avifIOCreateMemoryReader(nullptr, 16), nullptr);
+
+  std::unique_ptr<avifIO, decltype(&avifIODestroy)> empty_io(
+      avifIOCreateMemoryReader(nullptr, 0), avifIODestroy);
+  ASSERT_NE(empty_io, nullptr);
+  avifROData ro = {nullptr, 0};
+  EXPECT_EQ(empty_io->read(empty_io.get(), 0, 0, 8, &ro), AVIF_RESULT_OK);
+  EXPECT_EQ(ro.data, nullptr);
+  EXPECT_EQ(ro.size, 0u);
+  EXPECT_EQ(empty_io->read(empty_io.get(), 0, 1, 1, &ro), AVIF_RESULT_IO_ERROR);
+  EXPECT_EQ(empty_io->read(empty_io.get(), 1, 0, 0, &ro), AVIF_RESULT_IO_ERROR);
+  EXPECT_EQ(empty_io->read(empty_io.get(), 0, 0, 0, nullptr),
+            AVIF_RESULT_IO_ERROR);
+  EXPECT_EQ(empty_io->read(nullptr, 0, 0, 0, &ro), AVIF_RESULT_IO_ERROR);
+
+  const uint8_t data[4] = {0x11, 0x22, 0x33, 0x44};
+  std::unique_ptr<avifIO, decltype(&avifIODestroy)> io(
+      avifIOCreateMemoryReader(data, sizeof(data)), avifIODestroy);
+  ASSERT_NE(io, nullptr);
+  EXPECT_EQ(io->read(io.get(), 0, 2, 10, &ro), AVIF_RESULT_OK);
+  ASSERT_EQ(ro.size, 2u);
+  EXPECT_EQ(ro.data[0], 0x33);
+  EXPECT_EQ(ro.data[1], 0x44);
+  EXPECT_EQ(io->read(io.get(), 0, 5, 1, &ro), AVIF_RESULT_IO_ERROR);
+}
+
+TEST(IoReaderTest, FileReaderValidation) {
+  EXPECT_EQ(avifIOCreateFileReader(nullptr), nullptr);
+
+  const std::string path = std::string(data_path) + "paris_exif_xmp_icc.jpg";
+  std::unique_ptr<avifIO, decltype(&avifIODestroy)> io(
+      avifIOCreateFileReader(path.c_str()), avifIODestroy);
+  ASSERT_NE(io, nullptr);
+  ASSERT_GT(io->sizeHint, 4u);
+
+  avifROData ro = {nullptr, 0};
+  EXPECT_EQ(io->read(nullptr, 0, 0, 4, &ro), AVIF_RESULT_IO_ERROR);
+  EXPECT_EQ(io->read(io.get(), 0, 0, 4, nullptr), AVIF_RESULT_IO_ERROR);
+  EXPECT_EQ(io->read(io.get(), 1, 0, 4, &ro), AVIF_RESULT_IO_ERROR);
+  EXPECT_EQ(io->read(io.get(), 0, io->sizeHint + 1, 1, &ro),
+            AVIF_RESULT_IO_ERROR);
+
+  EXPECT_EQ(io->read(io.get(), 0, io->sizeHint - 2, 10, &ro), AVIF_RESULT_OK);
+  EXPECT_EQ(ro.size, 2u);
+  ASSERT_NE(ro.data, nullptr);
 }
 
 //------------------------------------------------------------------------------
