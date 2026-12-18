@@ -369,6 +369,64 @@ TEST(AvifDecodeTest, AnimatedImageWithoutTracksShouldFail) {
   }
 }
 
+//------------------------------------------------------------------------------
+// The 'stsz' box of colors-animated-8bpc.avif starts at offset 935. It uses the
+// entry table form (sample_size 0) and declares 5 samples, which is also what
+// the single chunk of the 'stsc' box describes. Section 8.7.3.2 of
+// ISO/IEC 14496-12 says sample_count gives the number of samples in the track
+// in both forms of the box, so a sample_count lower than the number of samples
+// the chunks describe has to be rejected in both forms too. The cases below
+// rewrite the two fields in place, so the file size and every absolute offset
+// in the file keep the values of the valid file.
+
+constexpr const char* kAnimatedFileName = "colors-animated-8bpc.avif";
+constexpr size_t kStszOffset = 935;
+
+void SetSampleSizeBoxFields(uint32_t sample_size, uint32_t sample_count,
+                            testutil::AvifRwData* encoded) {
+  ASSERT_GE(encoded->size, kStszOffset + 20);
+  uint8_t* p = encoded->data + kStszOffset;
+  // Sanity check: the fixture is the file these tests were authored against.
+  ASSERT_EQ(std::memcmp(p + 4, "stsz", 4), 0);
+  WriteBE32(sample_size, p + 12);
+  WriteBE32(sample_count, p + 16);
+}
+
+// Control for the case below. The box keeps a sample_count of 5 and only moves
+// to the constant sample_size form, which stays consistent with the chunk.
+TEST(AvifDecodeTest, SampleSizeBoxWithConstantSampleSize) {
+  testutil::AvifRwData encoded =
+      testutil::ReadFile(std::string(data_path) + kAnimatedFileName);
+  ASSERT_NE(encoded.size, size_t{0});
+  ASSERT_NO_FATAL_FAILURE(
+      SetSampleSizeBoxFields(/*sample_size=*/1, /*sample_count=*/5, &encoded));
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  ASSERT_EQ(avifDecoderSetIOMemory(decoder.get(), encoded.data, encoded.size),
+            AVIF_RESULT_OK);
+  ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+  EXPECT_EQ(decoder->imageCount, 5);
+}
+
+// The box declares a single sample of a constant size while the chunk still
+// holds 5 samples.
+TEST(AvifDecodeTest, SampleSizeBoxWithFewerSamplesThanTheChunk) {
+  for (uint32_t sample_size : {uint32_t{0}, uint32_t{1}}) {
+    testutil::AvifRwData encoded =
+        testutil::ReadFile(std::string(data_path) + kAnimatedFileName);
+    ASSERT_NE(encoded.size, size_t{0});
+    ASSERT_NO_FATAL_FAILURE(
+        SetSampleSizeBoxFields(sample_size, /*sample_count=*/1, &encoded));
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    ASSERT_EQ(avifDecoderSetIOMemory(decoder.get(), encoded.data, encoded.size),
+              AVIF_RESULT_OK);
+    ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_BMFF_PARSE_FAILED);
+  }
+}
+
+//------------------------------------------------------------------------------
+
 }  // namespace
 }  // namespace avif
 
