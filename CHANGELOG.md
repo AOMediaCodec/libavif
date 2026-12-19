@@ -74,6 +74,11 @@ The changes are relative to the previous release, unless the baseline is specifi
 * Switch avifgainmaputil from libargparse to p-ranav/argparse (configured via
   AVIF_ARGPARSE, ext/argparse.cmd, and cmake/Modules/LocalArgparse.cmake).
   Short flags with values now require a space (e.g. -q 50 instead of -q50).
+* Reject a 'stbl' box with more than one 'stsd', 'stts', 'stsc', 'stsz' or
+  'stss' box, or with more than one chunk offset box ('stco' or 'co64'), as
+  ISO/IEC 14496-12 allows at most one of each. A second box used to be silently
+  combined with the first one. Also reject a 'stsc' entry with a
+  sample_description_index of 0, since the index starts at 1.
 
 ## [1.4.2] - 2026-05-26
 
