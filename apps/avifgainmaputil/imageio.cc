@@ -8,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "avif/avif_cxx.h"
@@ -24,45 +25,17 @@ namespace avif {
 
 namespace {
 
-avifResult UpsampleYUV420To444(avifImage* image) {
-  if (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV420) {
-    return AVIF_RESULT_INVALID_ARGUMENT;
-  }
-  if (!image->imageOwnsYUVPlanes) {
-    // We need to replace the U and V planes with new, owned planes. Y has to
-    // be owned as well since there is a single ownership boolean for all
-    // three planes. If Y is not already owned, we could copy it, but this is
-    // not needed in practice for now so just reject it.
-    return AVIF_RESULT_NOT_IMPLEMENTED;
-  }
-
-  const uint32_t new_uv_width = image->width;
-  const uint32_t new_uv_height = image->height;
-  const uint32_t old_uv_width =
-      static_cast<uint32_t>((static_cast<uint64_t>(image->width) + 1) / 2);
-  const uint32_t old_uv_height =
-      static_cast<uint32_t>((static_cast<uint64_t>(image->height) + 1) / 2);
-  const uint32_t bytes_per_pixel = (image->depth > 8) ? 2 : 1;
-
-  if (new_uv_width > UINT32_MAX / bytes_per_pixel) {
-    return AVIF_RESULT_INVALID_ARGUMENT;
-  }
-  const uint32_t new_stride_u = new_uv_width * bytes_per_pixel;
-  const uint32_t new_stride_v = new_stride_u;
-
-  if (new_stride_u != 0 && new_uv_height > SIZE_MAX / new_stride_u) {
-    return AVIF_RESULT_INVALID_ARGUMENT;
-  }
-  const size_t uv_byte_size = static_cast<size_t>(new_stride_u) * new_uv_height;
-  uint8_t* new_u = static_cast<uint8_t*>(avifAlloc(uv_byte_size));
-  uint8_t* new_v = static_cast<uint8_t*>(avifAlloc(uv_byte_size));
-  if (!new_u || !new_v) {
-    avifFree(new_u);
-    avifFree(new_v);
-    return AVIF_RESULT_OUT_OF_MEMORY;
-  }
+void UpsampleYUV420To444(const avifImage* image, avifImage* dst) {
+  const uint32_t new_uv_width = avifImagePlaneWidth(dst, AVIF_CHAN_U);
+  const uint32_t new_uv_height = avifImagePlaneHeight(dst, AVIF_CHAN_U);
+  const uint32_t new_stride_u = dst->yuvRowBytes[AVIF_CHAN_U];
+  const uint32_t new_stride_v = dst->yuvRowBytes[AVIF_CHAN_V];
+  uint8_t* const new_u = dst->yuvPlanes[AVIF_CHAN_U];
+  uint8_t* const new_v = dst->yuvPlanes[AVIF_CHAN_V];
 
 #if defined(AVIF_LIBYUV_ENABLED)
+  const uint32_t old_uv_width = avifImagePlaneWidth(image, AVIF_CHAN_U);
+  const uint32_t old_uv_height = avifImagePlaneHeight(image, AVIF_CHAN_U);
   if (image->depth == 8) {
     libyuv::ScalePlane(image->yuvPlanes[AVIF_CHAN_U],
                        image->yuvRowBytes[AVIF_CHAN_U], old_uv_width,
@@ -98,9 +71,6 @@ avifResult UpsampleYUV420To444(avifImage* image) {
 #endif
   }
 #else
-  (void)old_uv_width;
-  (void)old_uv_height;
-
   // C Fallback: Nearest Neighbor for simplicity (while libyuv path uses a
   // bilinear filter).
   for (uint32_t y = 0; y < new_uv_height; ++y) {
@@ -127,47 +97,15 @@ avifResult UpsampleYUV420To444(avifImage* image) {
     }
   }
 #endif
-
-  avifFree(image->yuvPlanes[AVIF_CHAN_U]);
-  avifFree(image->yuvPlanes[AVIF_CHAN_V]);
-  image->yuvPlanes[AVIF_CHAN_U] = new_u;
-  image->yuvPlanes[AVIF_CHAN_V] = new_v;
-  image->yuvRowBytes[AVIF_CHAN_U] = new_stride_u;
-  image->yuvRowBytes[AVIF_CHAN_V] = new_stride_v;
-  image->yuvFormat = AVIF_PIXEL_FORMAT_YUV444;
-
-  return AVIF_RESULT_OK;
 }
 
-avifResult DownsampleYUV444To420(avifImage* image) {
-  if (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV444) {
-    return AVIF_RESULT_INVALID_ARGUMENT;
-  }
-  if (!image->imageOwnsYUVPlanes) {
-    // We need to replace the U and V planes with new, owned planes. Y has to
-    // be owned as well since there is a single ownership boolean for all
-    // three planes. If Y is not already owned, we could copy it, but this is
-    // not needed in practice for now so just reject it.
-    return AVIF_RESULT_NOT_IMPLEMENTED;
-  }
-
-  const uint32_t new_uv_width =
-      static_cast<uint32_t>((static_cast<uint64_t>(image->width) + 1) / 2);
-  const uint32_t new_uv_height =
-      static_cast<uint32_t>((static_cast<uint64_t>(image->height) + 1) / 2);
-  const uint32_t bytes_per_pixel = (image->depth > 8) ? 2 : 1;
-
-  const uint32_t new_stride_u = new_uv_width * bytes_per_pixel;
-  const uint32_t new_stride_v = new_stride_u;
-
-  const size_t uv_byte_size = static_cast<size_t>(new_stride_u) * new_uv_height;
-  uint8_t* new_u = static_cast<uint8_t*>(avifAlloc(uv_byte_size));
-  uint8_t* new_v = static_cast<uint8_t*>(avifAlloc(uv_byte_size));
-  if (!new_u || !new_v) {
-    avifFree(new_u);
-    avifFree(new_v);
-    return AVIF_RESULT_OUT_OF_MEMORY;
-  }
+void DownsampleYUV444To420(const avifImage* image, avifImage* dst) {
+  const uint32_t new_uv_width = avifImagePlaneWidth(dst, AVIF_CHAN_U);
+  const uint32_t new_uv_height = avifImagePlaneHeight(dst, AVIF_CHAN_U);
+  const uint32_t new_stride_u = dst->yuvRowBytes[AVIF_CHAN_U];
+  const uint32_t new_stride_v = dst->yuvRowBytes[AVIF_CHAN_V];
+  uint8_t* const new_u = dst->yuvPlanes[AVIF_CHAN_U];
+  uint8_t* const new_v = dst->yuvPlanes[AVIF_CHAN_V];
 
 #if defined(AVIF_LIBYUV_ENABLED)
   if (image->depth == 8) {
@@ -253,15 +191,37 @@ avifResult DownsampleYUV444To420(avifImage* image) {
     }
   }
 #endif
+}
 
-  avifFree(image->yuvPlanes[AVIF_CHAN_U]);
-  avifFree(image->yuvPlanes[AVIF_CHAN_V]);
-  image->yuvPlanes[AVIF_CHAN_U] = new_u;
-  image->yuvPlanes[AVIF_CHAN_V] = new_v;
-  image->yuvRowBytes[AVIF_CHAN_U] = new_stride_u;
-  image->yuvRowBytes[AVIF_CHAN_V] = new_stride_v;
-  image->yuvFormat = AVIF_PIXEL_FORMAT_YUV420;
+avifResult ResampleChroma(avifImage* image, avifPixelFormat format) {
+  // All three planes share one ownership flag, so we can only reuse an owned Y.
+  if (!image->imageOwnsYUVPlanes) {
+    return AVIF_RESULT_NOT_IMPLEMENTED;
+  }
+  ImagePtr dst(
+      avifImageCreate(image->width, image->height, image->depth, format));
+  if (!dst) {
+    return AVIF_RESULT_OUT_OF_MEMORY;
+  }
 
+  // avifImageAllocatePlanes skips existing planes. Move Y so that only U and V
+  // are allocated, and restore it if either allocation fails.
+  dst->imageOwnsYUVPlanes = AVIF_TRUE;
+  std::swap(image->yuvPlanes[AVIF_CHAN_Y], dst->yuvPlanes[AVIF_CHAN_Y]);
+  std::swap(image->yuvRowBytes[AVIF_CHAN_Y], dst->yuvRowBytes[AVIF_CHAN_Y]);
+  const avifResult result = avifImageAllocatePlanes(dst.get(), AVIF_PLANES_YUV);
+  if (result != AVIF_RESULT_OK) {
+    std::swap(image->yuvPlanes[AVIF_CHAN_Y], dst->yuvPlanes[AVIF_CHAN_Y]);
+    std::swap(image->yuvRowBytes[AVIF_CHAN_Y], dst->yuvRowBytes[AVIF_CHAN_Y]);
+    return result;
+  }
+
+  if (format == AVIF_PIXEL_FORMAT_YUV444) {
+    UpsampleYUV420To444(image, dst.get());
+  } else {
+    DownsampleYUV444To420(image, dst.get());
+  }
+  avifImageStealPlanes(image, dst.get(), AVIF_PLANES_YUV);
   return AVIF_RESULT_OK;
 }
 
@@ -506,25 +466,17 @@ avifResult ReadImage(avifImage* image, const std::string& input_filename,
     // it differs from the source.
     if (requested_format != AVIF_PIXEL_FORMAT_NONE &&
         requested_format != image->yuvFormat) {
-      if (image->yuvFormat == AVIF_PIXEL_FORMAT_YUV444 &&
-          requested_format == AVIF_PIXEL_FORMAT_YUV420) {
-        avifResult scale_res = DownsampleYUV444To420(image);
-        if (scale_res != AVIF_RESULT_OK) {
-          return scale_res;
-        }
-      } else if (image->yuvFormat == AVIF_PIXEL_FORMAT_YUV420 &&
-                 requested_format == AVIF_PIXEL_FORMAT_YUV444) {
-        avifResult scale_res = UpsampleYUV420To444(image);
-        if (scale_res != AVIF_RESULT_OK) {
-          return scale_res;
-        }
-      } else {
-        std::cerr << "Warning: converting from "
-                  << PixelFormatToString(image->yuvFormat) << " to "
-                  << PixelFormatToString(requested_format)
-                  << " is not supported. Leaving image as "
-                  << PixelFormatToString(image->yuvFormat) << "\n";
+      if ((image->yuvFormat == AVIF_PIXEL_FORMAT_YUV444 &&
+           requested_format == AVIF_PIXEL_FORMAT_YUV420) ||
+          (image->yuvFormat == AVIF_PIXEL_FORMAT_YUV420 &&
+           requested_format == AVIF_PIXEL_FORMAT_YUV444)) {
+        return ResampleChroma(image, requested_format);
       }
+      std::cerr << "Warning: converting from "
+                << PixelFormatToString(image->yuvFormat) << " to "
+                << PixelFormatToString(requested_format)
+                << " is not supported. Leaving image as "
+                << PixelFormatToString(image->yuvFormat) << "\n";
     }
   } else {
     const avifAppFileFormat file_format = avifReadImage(
