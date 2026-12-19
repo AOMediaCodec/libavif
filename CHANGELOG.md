@@ -74,6 +74,9 @@ The changes are relative to the previous release, unless the baseline is specifi
 * Switch avifgainmaputil from libargparse to p-ranav/argparse (configured via
   AVIF_ARGPARSE, ext/argparse.cmd, and cmake/Modules/LocalArgparse.cmake).
   Short flags with values now require a space (e.g. -q 50 instead of -q50).
+* Avoid an unsigned integer overflow when accumulating 'stts' sample_count
+  values in avifSampleTableGetImageDelta(), which made timing values be read
+  from the wrong 'stts' entry.
 
 ## [1.4.2] - 2026-05-26
 
