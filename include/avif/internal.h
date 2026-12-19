@@ -87,6 +87,11 @@ static inline void avifBreakOnError()
 // allocation failure, including the case when count * size overflows size_t.
 void * avifCalloc(size_t count, size_t size);
 
+// Allocates count * size bytes without zero-initializing them. Returns NULL
+// on memory allocation failure, including the case when count * size
+// overflows size_t, and when count or size is 0 (mirroring avifAlloc(0)).
+void * avifAllocArray(size_t count, size_t size);
+
 // ---------------------------------------------------------------------------
 // Utils
 

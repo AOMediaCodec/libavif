@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "avif/avif.h"
+#include "avif/internal.h"
 #include "aviftest_helpers.h"
 #include "gtest/gtest.h"
 
@@ -213,6 +214,39 @@ TEST(AvifAllocTest, ZeroReturnsNull) {
   // assert or relying on implementation-defined malloc(0) behavior). Callers
   // rely on this contract to treat 0 as an allocation failure.
   EXPECT_EQ(avifAlloc(0), nullptr);
+}
+
+TEST(AvifAllocArrayTest, OverflowReturnsNull) {
+  constexpr size_t kMax = std::numeric_limits<size_t>::max();
+  // Products that overflow size_t must return NULL instead of wrapping.
+  EXPECT_EQ(avifAllocArray(kMax / 4 + 1, 4), nullptr);
+  EXPECT_EQ(avifAllocArray(kMax, 2), nullptr);
+  EXPECT_EQ(avifAllocArray(size_t{1} << (sizeof(size_t) * 4),
+                           size_t{1} << (sizeof(size_t) * 4)),
+            nullptr);
+  EXPECT_EQ(avifAllocArray(kMax / sizeof(uint32_t) + 1, sizeof(uint32_t)),
+            nullptr);
+}
+
+TEST(AvifAllocArrayTest, ZeroReturnsNull) {
+  // Zero count or zero element size mirror avifAlloc(0).
+  EXPECT_EQ(avifAllocArray(0, sizeof(uint32_t)), nullptr);
+  EXPECT_EQ(avifAllocArray(16, 0), nullptr);
+  EXPECT_EQ(avifAllocArray(0, 0), nullptr);
+}
+
+TEST(AvifAllocArrayTest, NormalAllocation) {
+  constexpr size_t kCount = 16;
+  uint32_t* values =
+      static_cast<uint32_t*>(avifAllocArray(kCount, sizeof(uint32_t)));
+  ASSERT_NE(values, nullptr);
+  for (size_t i = 0; i < kCount; ++i) {
+    values[i] = static_cast<uint32_t>(i * 7 + 1);
+  }
+  for (size_t i = 0; i < kCount; ++i) {
+    EXPECT_EQ(values[i], static_cast<uint32_t>(i * 7 + 1));
+  }
+  avifFree(values);
 }
 
 TEST(AvifAllocTest, RWDataReallocShrinkToZeroSucceeds) {
