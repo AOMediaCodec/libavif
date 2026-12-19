@@ -74,6 +74,9 @@ The changes are relative to the previous release, unless the baseline is specifi
 * Switch avifgainmaputil from libargparse to p-ranav/argparse (configured via
   AVIF_ARGPARSE, ext/argparse.cmd, and cmake/Modules/LocalArgparse.cmake).
   Short flags with values now require a space (e.g. -q 50 instead of -q50).
+* Avoid unsigned integer underflow when parsing a SampleTable without a
+  SampleToChunkBox, and reject SyncSampleBox entries with a sample_number of 0
+  (the field is 1-based).
 
 ## [1.4.2] - 2026-05-26
 
