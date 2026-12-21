@@ -9,6 +9,10 @@
 
 void avifDiagnosticsClearError(avifDiagnostics * diag)
 {
+    if (!diag) {
+        // It is possible this is NULL (e.g. calls to avifPeekCompatibleFileType()).
+        return;
+    }
     *diag->error = '\0';
 }
 
