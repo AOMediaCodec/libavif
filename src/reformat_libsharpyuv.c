@@ -12,7 +12,8 @@ avifResult avifImageRGBToYUVLibSharpYUV(avifImage * image, const avifRGBImage * 
 {
     // The width, height, and stride parameters of SharpYuvConvertWithOptions()
     // and SharpYuvConvert() are all of the int type.
-    if (rgb->width > INT_MAX || rgb->height > INT_MAX || rgb->rowBytes > INT_MAX || image->yuvRowBytes[AVIF_CHAN_Y] > INT_MAX) {
+    if (rgb->width > INT_MAX || rgb->height > INT_MAX || rgb->rowBytes > INT_MAX || image->yuvRowBytes[AVIF_CHAN_Y] > INT_MAX ||
+        image->yuvRowBytes[AVIF_CHAN_U] > INT_MAX || image->yuvRowBytes[AVIF_CHAN_V] > INT_MAX) {
         return AVIF_RESULT_NOT_IMPLEMENTED;
     }
     const SharpYuvColorSpace colorSpace = {

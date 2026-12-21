@@ -248,6 +248,20 @@ INSTANTIATE_TEST_SUITE_P(
                     Op(123, AVIF_SAMPLE_TRANSFORM_MIN, 124, 123),
                     Op(123, AVIF_SAMPLE_TRANSFORM_MAX, 124, 124)));
 
+TEST(SampleTransformTest, RejectsUndefinedTokenTypes) {
+  for (int raw_type : {2, 32, 63, 68, 127, 138, 255}) {
+    AvifExpression single;
+    single.AddOperator(static_cast<avifSampleTransformTokenType>(raw_type));
+    EXPECT_FALSE(avifSampleTransformExpressionIsValid(&single, 1));
+
+    AvifExpression with_operand;
+    with_operand.AddConstant(1);
+    with_operand.AddOperator(
+        static_cast<avifSampleTransformTokenType>(raw_type));
+    EXPECT_FALSE(avifSampleTransformExpressionIsValid(&with_operand, 1));
+  }
+}
+
 //------------------------------------------------------------------------------
 
 }  // namespace
