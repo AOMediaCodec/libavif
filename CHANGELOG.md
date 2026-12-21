@@ -17,10 +17,12 @@ The changes are relative to the previous release, unless the baseline is specifi
 * avifgainmaputil: add --ignore-alpha flag to discard alpha channel
 * avifgainmaputil: add --ignore-exif and --ignore-xmp flags
 * avifdec: add --ignore-exif and --ignore-xmp flags
+* avifdec: add --count-limit for image sequences and progressive layers
 * avifgainmaputil: add --matrix-gain-map flag to combine command
 
 ### Changed since 1.4.2
 
+* avifdec: require decimal digits only for --size-limit and --dimension-limit
 * Update aom.cmd/LocalAom.cmake: v3.15.3
 * Update dav1d.cmd/dav1d_android.sh/LocalDav1d.cmake: 1.5.5
 * Update LocalAvm.cmake: v1.0.0
