@@ -1961,10 +1961,10 @@ static avifResult avifDecoderDataCopyTileToImage(avifDecoderData * data,
         unsigned int colIndex = tileIndex % info->grid.columns;
         dstTileViewRect.x = firstTile->image->width * colIndex;
         dstTileViewRect.y = firstTile->image->height * rowIndex;
-        if (dstTileViewRect.x + dstTileViewRect.width > info->grid.outputWidth) {
+        if (dstTileViewRect.width > info->grid.outputWidth - dstTileViewRect.x) {
             dstTileViewRect.width = info->grid.outputWidth - dstTileViewRect.x;
         }
-        if (dstTileViewRect.y + dstTileViewRect.height > info->grid.outputHeight) {
+        if (dstTileViewRect.height > info->grid.outputHeight - dstTileViewRect.y) {
             dstTileViewRect.height = info->grid.outputHeight - dstTileViewRect.y;
         }
     }
@@ -5533,13 +5533,13 @@ static avifBool avifTilesCanBeDecodedWithSameCodecInstance(const avifDecoderData
     }
     const uint8_t firstTileOperatingPoint = data->tiles.tile[0].operatingPoint;
     const avifBool firstTileAllLayers = data->tiles.tile[0].input->allLayers;
+    const avifCodecType firstTileCodecType = data->tiles.tile[0].codecType;
     for (unsigned int i = 1; i < data->tiles.count; ++i) {
         const avifTile * tile = &data->tiles.tile[i];
-        if (tile->operatingPoint != firstTileOperatingPoint || tile->input->allLayers != firstTileAllLayers) {
+        if (tile->operatingPoint != firstTileOperatingPoint || tile->input->allLayers != firstTileAllLayers ||
+            tile->codecType != firstTileCodecType) {
             return AVIF_FALSE;
         }
-        // avifDecoderItemValidateProperties() verified during avifDecoderParse() that all tiles
-        // share the same coding format so no need to check for codecType equality here.
     }
     return AVIF_TRUE;
 }
@@ -5807,6 +5807,9 @@ static avifResult avifReadColorProperties(avifIO * io,
             if (icc) {
                 avifROData iccRead;
                 AVIF_CHECKRES(io->read(io, 0, prop->u.colr.iccOffset, prop->u.colr.iccSize, &iccRead));
+                if (iccRead.size != prop->u.colr.iccSize) {
+                    return AVIF_RESULT_TRUNCATED_DATA;
+                }
                 AVIF_CHECKRES(avifRWDataSet(icc, iccRead.data, iccRead.size));
             }
             colrICCSeen = AVIF_TRUE;
@@ -6501,27 +6504,29 @@ avifResult avifDecoderReset(avifDecoder * decoder)
             (decoder->imageContentToDecode & AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS) && sampleTransformItem != NULL) {
             AVIF_ASSERT_OR_RETURN(data->sampleTransformNumInputImageItems == 0);
 
+            uint32_t numInputImageItems = 0;
             for (uint32_t i = 0; i < data->meta->items.count; ++i) {
                 avifDecoderItem * inputImageItem = data->meta->items.item[i];
                 if (avifIsDimgInput(sampleTransformItem, inputImageItem->id, NULL)) {
-                    ++data->sampleTransformNumInputImageItems;
+                    ++numInputImageItems;
                 }
             }
             // A 'sato' derived image item must reference at least one input image item via 'iref dimg'.
-            if (data->sampleTransformNumInputImageItems == 0) {
+            if (numInputImageItems == 0) {
                 avifDiagnosticsPrintf(data->diag, "Box[sato] item %u has no input image items", sampleTransformItem->id);
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
             // Check max number of input items allowed by the format.
-            if (data->sampleTransformNumInputImageItems > 32) {
+            if (numInputImageItems > 32) {
                 avifDiagnosticsPrintf(data->diag,
-                                      "Box[sato] too many input items, format allows up to 32, got %d",
-                                      data->sampleTransformNumInputImageItems);
+                                      "Box[sato] too many input items, format allows up to 32, got %u",
+                                      numInputImageItems);
                 return AVIF_RESULT_BMFF_PARSE_FAILED;
             }
             // Check max number of input items supported by this implementation.
-            AVIF_CHECKERR(data->sampleTransformNumInputImageItems <= AVIF_SAMPLE_TRANSFORM_MAX_NUM_INPUT_IMAGE_ITEMS,
+            AVIF_CHECKERR(numInputImageItems <= AVIF_SAMPLE_TRANSFORM_MAX_NUM_INPUT_IMAGE_ITEMS,
                           AVIF_RESULT_NOT_IMPLEMENTED);
+            data->sampleTransformNumInputImageItems = (uint8_t)numInputImageItems;
 
             uint32_t numExtraInputImageItems = 0;
             for (uint32_t i = 0; i < data->meta->items.count; ++i) {
@@ -7381,7 +7386,8 @@ static uint32_t avifGetDecodedRowCount(const avifDecoder * decoder, const avifTi
     if ((info->grid.rows > 0) && (info->grid.columns > 0)) {
         // Grid of AVIF tiles (not to be confused with AV1 tiles).
         const uint32_t tileHeight = decoder->data->tiles.tile[info->firstTileIndex].height;
-        return AVIF_MIN((info->decodedTileCount / info->grid.columns) * tileHeight, image->height);
+        const uint64_t decodedRows = (uint64_t)(info->decodedTileCount / info->grid.columns) * tileHeight;
+        return (uint32_t)AVIF_MIN(decodedRows, (uint64_t)image->height);
     } else {
         // Non-grid image.
         return image->height;
@@ -7390,7 +7396,7 @@ static uint32_t avifGetDecodedRowCount(const avifDecoder * decoder, const avifTi
 
 uint32_t avifDecoderDecodedRowCount(const avifDecoder * decoder)
 {
-    if (decoder->data->tileInfos[AVIF_ITEM_COLOR].tileCount == 0) {
+    if (!decoder->data || decoder->data->tileInfos[AVIF_ITEM_COLOR].tileCount == 0) {
         // decoder->imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR
         // was likely 0 when avifDecoderNextImage() was called.
         // avifDecoderDecodedRowCount() only describes decoder->image->yuvPlanes[0].

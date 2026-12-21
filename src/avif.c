@@ -616,7 +616,7 @@ uint32_t avifImagePlaneWidth(const avifImage * image, int channel)
         if (formatInfo.monochrome) {
             return 0;
         }
-        return (image->width + formatInfo.chromaShiftX) >> formatInfo.chromaShiftX;
+        return (uint32_t)(((uint64_t)image->width + formatInfo.chromaShiftX) >> formatInfo.chromaShiftX);
     }
     if ((channel == AVIF_CHAN_A) && image->alphaPlane) {
         return image->width;
@@ -635,7 +635,7 @@ uint32_t avifImagePlaneHeight(const avifImage * image, int channel)
         if (formatInfo.monochrome) {
             return 0;
         }
-        return (image->height + formatInfo.chromaShiftY) >> formatInfo.chromaShiftY;
+        return (uint32_t)(((uint64_t)image->height + formatInfo.chromaShiftY) >> formatInfo.chromaShiftY);
     }
     if ((channel == AVIF_CHAN_A) && image->alphaPlane) {
         return image->height;
@@ -645,7 +645,7 @@ uint32_t avifImagePlaneHeight(const avifImage * image, int channel)
 
 avifBool avifDimensionsTooLarge(uint32_t width, uint32_t height, uint32_t imageSizeLimit, uint32_t imageDimensionLimit)
 {
-    if ((imageSizeLimit != 0) && (width > (imageSizeLimit / height))) {
+    if ((imageSizeLimit != 0) && (height != 0) && (width > (imageSizeLimit / height))) {
         return AVIF_TRUE;
     }
     if ((imageDimensionLimit != 0) && ((width > imageDimensionLimit) || (height > imageDimensionLimit))) {

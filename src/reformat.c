@@ -1705,7 +1705,7 @@ avifResult avifImageYUVToRGB(const avifImage * image, avifRGBImage * rgb)
     uint32_t rowsPerJob = image->height / jobs;
     if (rowsPerJob % 2) {
         ++rowsPerJob;
-        jobs = (image->height + rowsPerJob - 1) / rowsPerJob; // ceil
+        jobs = 1 + (image->height - 1) / rowsPerJob; // ceil
     }
     const uint32_t rowsForLastJob = image->height - rowsPerJob * (jobs - 1);
     uint32_t startRow = 0;
