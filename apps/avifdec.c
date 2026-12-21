@@ -53,9 +53,26 @@ static void syntax(void)
     printf("                        0 means unlimited. (Default: %u)\n", AVIF_DEFAULT_IMAGE_SIZE_LIMIT);
     printf("  --dimension-limit C : Maximum image dimension (width or height) that should be tolerated.\n");
     printf("                        0 means unlimited. (Default: %u)\n", AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT);
+    printf("    --count-limit C   : Maximum number of frames in the input sequence, or layers with --progressive.\n");
+    printf("                        0 means unlimited. (Default: %u)\n", AVIF_DEFAULT_IMAGE_COUNT_LIMIT);
     printf("    --                : Signal the end of options. Everything after this is interpreted as file names.\n");
     printf("\n");
     avifPrintVersions();
+}
+
+// Zero disables a limit, so require a complete decimal number.
+static avifBool parseImageLimit(const char * arg, uint32_t * limit)
+{
+    if ((*arg < '0') || (*arg > '9')) {
+        return AVIF_FALSE;
+    }
+    char * end;
+    const unsigned long long value = strtoull(arg, &end, 10);
+    if ((*end != '\0') || (value > UINT32_MAX)) {
+        return AVIF_FALSE;
+    }
+    *limit = (uint32_t)value;
+    return AVIF_TRUE;
 }
 
 avifBool avifWriteToFile(avifAppFileFormat outputFormat,
@@ -109,6 +126,7 @@ int main(int argc, char * argv[])
     avifBool frameIndexSpecified = AVIF_FALSE; // Whether the --index flag was passed.
     uint32_t imageSizeLimit = AVIF_DEFAULT_IMAGE_SIZE_LIMIT;
     uint32_t imageDimensionLimit = AVIF_DEFAULT_IMAGE_DIMENSION_LIMIT;
+    uint32_t imageCountLimit = AVIF_DEFAULT_IMAGE_COUNT_LIMIT;
     avifRWData iccOverride = AVIF_DATA_EMPTY;
 
     if (argc < 2) {
@@ -236,20 +254,22 @@ int main(int argc, char * argv[])
             ignoreICC = AVIF_TRUE;
         } else if (!strcmp(arg, "--size-limit")) {
             NEXTARG();
-            unsigned long value = strtoul(arg, NULL, 10);
-            if (value > UINT32_MAX) {
+            if (!parseImageLimit(arg, &imageSizeLimit)) {
                 fprintf(stderr, "ERROR: invalid image size limit: %s\n", arg);
                 return 1;
             }
-            imageSizeLimit = (uint32_t)value;
         } else if (!strcmp(arg, "--dimension-limit")) {
             NEXTARG();
-            unsigned long value = strtoul(arg, NULL, 10);
-            if (value > UINT32_MAX) {
+            if (!parseImageLimit(arg, &imageDimensionLimit)) {
                 fprintf(stderr, "ERROR: invalid image dimension limit: %s\n", arg);
                 return 1;
             }
-            imageDimensionLimit = (uint32_t)value;
+        } else if (!strcmp(arg, "--count-limit")) {
+            NEXTARG();
+            if (!parseImageLimit(arg, &imageCountLimit)) {
+                fprintf(stderr, "ERROR: invalid image count limit: %s\n", arg);
+                return 1;
+            }
         } else if (arg[0] == '-') {
             fprintf(stderr, "ERROR: unrecognized option %s\n\n", arg);
             syntax();
@@ -322,6 +342,7 @@ int main(int argc, char * argv[])
     decoder->codecChoice = codecChoice;
     decoder->imageSizeLimit = imageSizeLimit;
     decoder->imageDimensionLimit = imageDimensionLimit;
+    decoder->imageCountLimit = imageCountLimit;
     decoder->strictFlags = strictFlags;
     decoder->allowProgressive = allowProgressive;
     if (infoOnly) {
