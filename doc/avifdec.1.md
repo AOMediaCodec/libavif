@@ -22,6 +22,9 @@ avifdec - decompress an AVIF file to an image file
 **avifdec** decompresses an AVIF file to an image file.
 Output format can be either JPEG, PNG or YUV4MPEG2 (Y4M).
 
+The values of \--size-limit, \--dimension-limit and \--count-limit must
+consist of decimal digits and fit in an unsigned 32-bit integer.
+
 # OPTIONS
 
 **-h**, **\--help**
@@ -88,6 +91,11 @@ Output format can be either JPEG, PNG or YUV4MPEG2 (Y4M).
 **\--dimension-limit** _C_
 :   Maximum image dimension (width or height) that should be tolerated.
     0 means unlimited. (Default: 32768).
+
+**\--count-limit** _C_
+:   Maximum number of frames in an image sequence, or layers when
+    \--progressive is enabled. The limit applies to the entire input even
+    when \--index selects a single frame. 0 means unlimited. (Default: 2592000).
 
 **\--**
 :   Signal the end of options. Everything after this is interpreted as file names.
