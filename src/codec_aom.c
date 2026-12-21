@@ -383,16 +383,20 @@ static const struct aomOptionEnumList endUsageEnum[] = { { "vbr", AOM_VBR }, // 
                                                          { "q", AOM_Q },     // Constant Quality (Q) mode
                                                          { NULL, 0 } };
 
-// Returns true if <key> equals <name> or <prefix><name>, where <prefix> is "color:" or "alpha:"
-// or the abbreviated form "c:" or "a:".
-AVIF_NODISCARD static avifBool avifKeyEqualsName(const char * key, const char * name, avifBool alpha)
+// Return the unprefixed option name, or NULL if this option targets another item.
+// Gain maps also use YUV planes, but only unprefixed options apply to them.
+static const char * avifAOMOptionName(const char * key, avifItemCategory category)
 {
-    const char * prefix = alpha ? "alpha:" : "color:";
-    size_t prefixLen = 6;
-    const char * shortPrefix = alpha ? "a:" : "c:";
-    size_t shortPrefixLen = 2;
-    return !strcmp(key, name) || (!strncmp(key, prefix, prefixLen) && !strcmp(key + prefixLen, name)) ||
-           (!strncmp(key, shortPrefix, shortPrefixLen) && !strcmp(key + shortPrefixLen, name));
+    if (key[0] == 'c' && (key[1] == ':' || !strncmp(key, "color:", 6))) {
+        if (category == AVIF_ITEM_GAIN_MAP || avifIsAlpha(category)) {
+            return NULL;
+        }
+        return key + (key[1] == ':' ? 2 : 6);
+    }
+    if (key[0] == 'a' && (key[1] == ':' || !strncmp(key, "alpha:", 6))) {
+        return avifIsAlpha(category) ? key + (key[1] == ':' ? 2 : 6) : NULL;
+    }
+    return key;
 }
 
 #if !defined(AOM_HAVE_TUNE_IQ)
@@ -405,7 +409,7 @@ static const struct aomOptionEnumList tuneIqEnum[] = { { "iq", AOM_TUNE_IQ }, { 
 
 // Returns true if codec-specific options for AOM contain a tune metric setting. Returns false otherwise.
 // Sets *useTuneIq to true if codec-specific options for AOM contain AOM_TUNE_IQ. Otherwise sets *useTuneIq to false.
-AVIF_NODISCARD static avifBool avifAOMOptionsContainExplicitTuning(const avifCodec * codec, avifBool alpha, avifBool * useTuneIq)
+AVIF_NODISCARD static avifBool avifAOMOptionsContainExplicitTuning(const avifCodec * codec, avifBool * useTuneIq)
 {
     *useTuneIq = AVIF_FALSE;
     avifBool isAnyTuneDefined = AVIF_FALSE;
@@ -415,7 +419,8 @@ AVIF_NODISCARD static avifBool avifAOMOptionsContainExplicitTuning(const avifCod
     // or as an enum value (e.g. tune=10).
     for (uint32_t i = 0; i < codec->csOptions->count; ++i) {
         const avifCodecSpecificOption * entry = &codec->csOptions->entries[i];
-        if (avifKeyEqualsName(entry->key, "tune", alpha)) {
+        const char * key = avifAOMOptionName(entry->key, codec->itemCategory);
+        if (key && !strcmp(key, "tune")) {
             isAnyTuneDefined = AVIF_TRUE;
 
             int val;
@@ -430,12 +435,13 @@ AVIF_NODISCARD static avifBool avifAOMOptionsContainExplicitTuning(const avifCod
     return isAnyTuneDefined;
 }
 
-AVIF_NODISCARD static avifBool avifProcessAOMOptionsPreInit(avifCodec * codec, avifBool alpha, struct aom_codec_enc_cfg * cfg)
+AVIF_NODISCARD static avifBool avifProcessAOMOptionsPreInit(avifCodec * codec, struct aom_codec_enc_cfg * cfg)
 {
     for (uint32_t i = 0; i < codec->csOptions->count; ++i) {
         const avifCodecSpecificOption * entry = &codec->csOptions->entries[i];
+        const char * key = avifAOMOptionName(entry->key, codec->itemCategory);
         int val;
-        if (avifKeyEqualsName(entry->key, "end-usage", alpha)) { // Rate control mode
+        if (key && !strcmp(key, "end-usage")) { // Rate control mode
             if (!aomOptionParseEnum(entry->value, endUsageEnum, &val)) {
                 avifDiagnosticsPrintf(codec->diag, "Invalid value for end-usage: %s", entry->value);
                 return AVIF_FALSE;
@@ -492,35 +498,17 @@ static const struct aomOptionDef aomOptionDefs[] = {
 };
 #endif // !defined(HAVE_AOM_CODEC_SET_OPTION)
 
-AVIF_NODISCARD static avifBool avifProcessAOMOptionsPostInit(avifCodec * codec, avifBool alpha)
+AVIF_NODISCARD static avifBool avifProcessAOMOptionsPostInit(avifCodec * codec)
 {
     for (uint32_t i = 0; i < codec->csOptions->count; ++i) {
         const avifCodecSpecificOption * entry = &codec->csOptions->entries[i];
-        // Skip options for the other kind of plane.
-        const char * otherPrefix = alpha ? "color:" : "alpha:";
-        size_t otherPrefixLen = 6;
-        const char * otherShortPrefix = alpha ? "c:" : "a:";
-        size_t otherShortPrefixLen = 2;
-        if (!strncmp(entry->key, otherPrefix, otherPrefixLen) || !strncmp(entry->key, otherShortPrefix, otherShortPrefixLen)) {
-            continue;
-        }
-
-        // Skip options processed by avifProcessAOMOptionsPreInit.
-        if (avifKeyEqualsName(entry->key, "end-usage", alpha)) {
+        const char * key = avifAOMOptionName(entry->key, codec->itemCategory);
+        // Rate control was handled before initialization.
+        if (!key || !strcmp(key, "end-usage")) {
             continue;
         }
 
 #if defined(HAVE_AOM_CODEC_SET_OPTION)
-        const char * prefix = alpha ? "alpha:" : "color:";
-        size_t prefixLen = 6;
-        const char * shortPrefix = alpha ? "a:" : "c:";
-        size_t shortPrefixLen = 2;
-        const char * key = entry->key;
-        if (!strncmp(key, prefix, prefixLen)) {
-            key += prefixLen;
-        } else if (!strncmp(key, shortPrefix, shortPrefixLen)) {
-            key += shortPrefixLen;
-        }
         if (aom_codec_set_option(&codec->internal->encoder, key, entry->value) != AOM_CODEC_OK) {
             const char * error_detail = aom_codec_error_detail(&codec->internal->encoder);
             avifDiagnosticsPrintf(codec->diag,
@@ -534,7 +522,7 @@ AVIF_NODISCARD static avifBool avifProcessAOMOptionsPostInit(avifCodec * codec, 
 #else  // !defined(HAVE_AOM_CODEC_SET_OPTION)
         avifBool match = AVIF_FALSE;
         for (int j = 0; aomOptionDefs[j].name; ++j) {
-            if (avifKeyEqualsName(entry->key, aomOptionDefs[j].name, alpha)) {
+            if (!strcmp(key, aomOptionDefs[j].name)) {
                 match = AVIF_TRUE;
                 avifBool success = AVIF_FALSE;
                 int valInt;
@@ -748,7 +736,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
     // False otherwise (including if libaom uses tune=iq by default, which is not the case as of v3.14.1 and earlier versions).
     avifBool useTuneIq;
 
-    if (avifAOMOptionsContainExplicitTuning(codec, alpha, &useTuneIq)) {
+    if (avifAOMOptionsContainExplicitTuning(codec, &useTuneIq)) {
         // avifAOMOptionsContainExplicitTuning() has set useTuneIq.
     } else if (!codec->internal->encoderInitialized) {
         // libavif only needs to set the default tune metric for the first frame,
@@ -975,7 +963,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
             cfg->monochrome = 1;
         }
 
-        if (!avifProcessAOMOptionsPreInit(codec, alpha, cfg)) {
+        if (!avifProcessAOMOptionsPreInit(codec, cfg)) {
             return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
 
@@ -1106,7 +1094,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
         if (useLibavifDefaultTuneMetric) {
             AOM_CHECK_CONTROL(codec->diag, &codec->internal->encoder, AOME_SET_TUNING, libavifDefaultTuneMetric, AVIF_RESULT_UNKNOWN_ERROR);
         }
-        if (!avifProcessAOMOptionsPostInit(codec, alpha)) {
+        if (!avifProcessAOMOptionsPostInit(codec)) {
             return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
         }
 
@@ -1187,7 +1175,7 @@ static avifResult aomCodecEncodeImage(avifCodec * codec,
             (void)aom_codec_control(&codec->internal->encoder, AV1E_SET_LOSSLESS, lossless);
         }
         if (encoderChanges & AVIF_ENCODER_CHANGE_CODEC_SPECIFIC) {
-            if (!avifProcessAOMOptionsPostInit(codec, alpha)) {
+            if (!avifProcessAOMOptionsPostInit(codec)) {
                 return AVIF_RESULT_INVALID_CODEC_SPECIFIC_OPTION;
             }
         }
