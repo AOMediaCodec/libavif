@@ -13,8 +13,12 @@ jobs:
       fail-fast: ${{ github.ref != 'refs/heads/main' }}
       matrix:
         generator: ["-G Ninja", ""]
+        compiler: [msvc, clang-cl]
+        exclude:
+          - generator: ""
+            compiler: clang-cl
 
-    name: build-static-local (windows, cmake ${{ matrix.generator }})
+    name: build-static-local (windows, ${{ matrix.compiler }}, ${{ matrix.generator || 'msbuild' }})
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -27,7 +31,7 @@ jobs:
           codec-dav1d: "LOCAL"
           codec-rav1e: "LOCAL"
           codec-svt: "LOCAL"
-          extra-cache-key: ${{ matrix.generator || 'msbuild' }}
+          extra-cache-key: ${{ matrix.compiler }}-${{ matrix.generator || 'msbuild' }}
           libjpeg-turbo: "LOCAL"
           libxml2: "LOCAL"
           libyuv: "LOCAL"
@@ -48,7 +52,8 @@ jobs:
           -DAVIF_ENABLE_EXPERIMENTAL_MINI=ON
           -DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON
           -DAVIF_ENABLE_WERROR=ON
-          -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+          -DCMAKE_C_COMPILER=${{ case(matrix.compiler == 'clang-cl', 'clang-cl', 'cl') }}
+          -DCMAKE_CXX_COMPILER=${{ case(matrix.compiler == 'clang-cl', 'clang-cl', 'cl') }}
       - name: Build libavif
         env:
           CL: ${{ (matrix.generator == '' && '/MP') || '' }}
@@ -67,7 +72,8 @@ jobs:
           echo "CONFIG_DIR=Release\" >> $env:GITHUB_ENV
       - name: Check static link bundling
         run: >
-          cl .\apps\avifenc.c .\apps\shared\*.c .\third_party\iccjpeg\iccjpeg.c /nologo
+          ${{ case(matrix.compiler == 'clang-cl', 'clang-cl', 'cl') }}
+          .\apps\avifenc.c .\apps\shared\*.c .\third_party\iccjpeg\iccjpeg.c /nologo
           /DWIN32 /D_WINDOWS /MD /O2 /Ob2
           -I.\apps\shared -I.\include -I.\third_party\iccjpeg
           -external:W0
