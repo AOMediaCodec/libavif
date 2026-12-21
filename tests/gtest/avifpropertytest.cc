@@ -1,6 +1,7 @@
 // Copyright 2024 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <string>
@@ -138,6 +139,107 @@ TEST(AvifPropertyTest, ManyTimesTheSameProperty) {
   testutil::AvifRwData encoded;
   ASSERT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
             AVIF_RESULT_OK);
+}
+
+TEST(AvifPropertyTest, DecodeManyTimesTheSameProperty) {
+  ImagePtr image = testutil::CreateImage(128, 30, 8, AVIF_PIXEL_FORMAT_YUV420,
+                                         AVIF_PLANES_ALL);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+  const std::vector<uint8_t> payload(64, 0x5a);
+  for (uint8_t i = 0; i < 32; ++i) {
+    ASSERT_EQ(avifImageAddOpaqueProperty(image.get(),
+                                         reinterpret_cast<const uint8_t*>("abcd"),
+                                         payload.data(), payload.size()),
+              AVIF_RESULT_OK);
+  }
+
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  testutil::AvifRwData encoded;
+  ASSERT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
+            AVIF_RESULT_OK);
+
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  ASSERT_EQ(avifDecoderSetIOMemory(decoder.get(), encoded.data, encoded.size),
+            AVIF_RESULT_OK);
+  ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+  ASSERT_EQ(decoder->image->numProperties, 32u);
+  for (size_t i = 0; i < decoder->image->numProperties; ++i) {
+    const avifImageItemProperty& prop = decoder->image->properties[i];
+    EXPECT_EQ(std::string(prop.boxtype, prop.boxtype + 4), "abcd");
+    EXPECT_EQ(
+        std::vector<uint8_t>(prop.boxPayload.data,
+                             prop.boxPayload.data + prop.boxPayload.size),
+        payload);
+  }
+}
+
+TEST(AvifPropertyTest, SharedOpaquePropertyAcrossManyItems) {
+  auto append_be32 = [](std::vector<uint8_t>& out, uint32_t v) {
+    out.push_back(static_cast<uint8_t>((v >> 24) & 0xff));
+    out.push_back(static_cast<uint8_t>((v >> 16) & 0xff));
+    out.push_back(static_cast<uint8_t>((v >> 8) & 0xff));
+    out.push_back(static_cast<uint8_t>(v & 0xff));
+  };
+  auto append_box = [&](std::vector<uint8_t>& out, const char type[4],
+                        const std::vector<uint8_t>& payload) {
+    append_be32(out, static_cast<uint32_t>(8 + payload.size()));
+    out.insert(out.end(), type, type + 4);
+    out.insert(out.end(), payload.begin(), payload.end());
+  };
+
+  // ftyp box: major_brand="avif", minor_version=0, compatible_brands=["avif"]
+  std::vector<uint8_t> ftyp_payload = {'a', 'v', 'i', 'f', 0,   0,
+                                       0,   0,   'a', 'v', 'i', 'f'};
+
+  // hdlr fullbox: version=0, flags=0, pre_defined=0, handler_type="pict",
+  // reserved[3]=0, name=""
+  std::vector<uint8_t> hdlr_payload(25, 0);
+  hdlr_payload[8] = 'p';
+  hdlr_payload[9] = 'i';
+  hdlr_payload[10] = 'c';
+  hdlr_payload[11] = 't';
+
+  // ipco box containing a single 64 KiB opaque property ('abcd').
+  std::vector<uint8_t> ipco_payload;
+  append_box(ipco_payload, "abcd", std::vector<uint8_t>(65536, 0x42));
+
+  // ipma fullbox (version=0, flags=0): 200 items, each with 64 non-essential
+  // associations referencing property index 1 (12,800 total associations).
+  constexpr uint16_t kItemCount = 200;
+  constexpr uint8_t kAssocPerItem = 64;
+  std::vector<uint8_t> ipma_payload = {0, 0, 0, 0};  // version=0, flags=0
+  append_be32(ipma_payload, kItemCount);
+  for (uint16_t item_id = 1; item_id <= kItemCount; ++item_id) {
+    ipma_payload.push_back(static_cast<uint8_t>((item_id >> 8) & 0xff));
+    ipma_payload.push_back(static_cast<uint8_t>(item_id & 0xff));
+    ipma_payload.push_back(kAssocPerItem);
+    ipma_payload.insert(ipma_payload.end(), kAssocPerItem, 0x01);
+  }
+
+  std::vector<uint8_t> iprp_payload;
+  append_box(iprp_payload, "ipco", ipco_payload);
+  append_box(iprp_payload, "ipma", ipma_payload);
+
+  // meta fullbox: version=0, flags=0, followed by hdlr and iprp.
+  std::vector<uint8_t> meta_payload = {0, 0, 0, 0};
+  append_box(meta_payload, "hdlr", hdlr_payload);
+  append_box(meta_payload, "iprp", iprp_payload);
+
+  std::vector<uint8_t> avif_data;
+  append_box(avif_data, "ftyp", ftyp_payload);
+  append_box(avif_data, "meta", meta_payload);
+
+  // Parsing iprp/ipma must borrow the opaque payload from meta->properties
+  // rather than deep-copying 64 KiB * 12,800 (~800 MiB) per association.
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  ASSERT_EQ(avifDecoderSetIOMemory(decoder.get(), avif_data.data(),
+                                   avif_data.size()),
+            AVIF_RESULT_OK);
+  EXPECT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_MISSING_IMAGE_ITEM);
 }
 
 //------------------------------------------------------------------------------

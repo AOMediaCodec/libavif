@@ -149,8 +149,10 @@ typedef struct avifAV1LayeredImageIndexingProperty
 
 typedef struct avifOpaqueProperty
 {
-    uint8_t usertype[16];  // Same as in avifImageItemProperty.
-    avifRWData boxPayload; // Same as in avifImageItemProperty.
+    uint8_t usertype[16];    // Same as in avifImageItemProperty.
+    avifRWData boxPayload;   // Same as in avifImageItemProperty.
+    avifBool ownsBoxPayload; // If true, boxPayload must be freed when this property is destroyed.
+                             // If false, boxPayload is a non-owning view into meta->properties.
 } avifOpaqueProperty;
 
 // Array of item or track ids.
@@ -401,7 +403,7 @@ static avifSampleTable * avifSampleTableCreate(void)
 static void avifPropertyArrayDestroy(avifPropertyArray * array)
 {
     for (size_t i = 0; i < array->count; ++i) {
-        if (array->prop[i].isOpaque) {
+        if (array->prop[i].isOpaque && array->prop[i].u.opaque.ownsBoxPayload) {
             avifRWDataFree(&array->prop[i].u.opaque.boxPayload);
         }
     }
@@ -3076,6 +3078,7 @@ static avifResult avifParseItemPropertyContainerBox(avifPropertyArray * properti
         } else {
             prop->isOpaque = AVIF_TRUE;
             memset(&prop->u.opaque, 0, sizeof(prop->u.opaque));
+            prop->u.opaque.ownsBoxPayload = AVIF_TRUE;
             memcpy(prop->u.opaque.usertype, header.usertype, sizeof(prop->u.opaque.usertype));
             AVIF_CHECKRES(avifRWDataSet(&prop->u.opaque.boxPayload, avifROStreamCurrent(&s), header.size));
         }
@@ -3240,13 +3243,12 @@ static avifResult avifParseItemPropertyAssociation(avifMeta * meta, const uint8_
                 }
 
                 // Will be forwarded to the user through avifImage::properties.
+                // Borrow boxPayload from meta->properties (which outlives all items in avifMetaDestroy())
+                // to avoid quadratic memory amplification when many associations reference the same opaque property.
                 avifProperty * dstProp = (avifProperty *)avifArrayPush(&item->properties);
                 AVIF_CHECKERR(dstProp != NULL, AVIF_RESULT_OUT_OF_MEMORY);
-                dstProp->isOpaque = AVIF_TRUE;
-                memcpy(dstProp->type, srcProp->type, sizeof(dstProp->type));
-                memcpy(dstProp->u.opaque.usertype, srcProp->u.opaque.usertype, sizeof(dstProp->u.opaque.usertype));
-                AVIF_CHECKRES(
-                    avifRWDataSet(&dstProp->u.opaque.boxPayload, srcProp->u.opaque.boxPayload.data, srcProp->u.opaque.boxPayload.size));
+                *dstProp = *srcProp;
+                dstProp->u.opaque.ownsBoxPayload = AVIF_FALSE;
             }
         }
     }
