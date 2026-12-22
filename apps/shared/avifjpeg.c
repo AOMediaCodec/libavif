@@ -104,15 +104,19 @@ static avifBool avifJPEGCopyPixels(avifImage * avif, uint32_t sizeLimit, struct 
 
     // count of already-read lines (for each channel)
     int alreadyRead[3] = { 0, 0, 0 };
+    uint8_t * dstRows[3] = { NULL, NULL, NULL };
+    for (int i = 0; i < workComponents; ++i) {
+        dstRows[i] = avif->yuvPlanes[targetChannel[i]];
+    }
     while (cinfo->output_scanline < cinfo->output_height) {
         jpeg_read_raw_data(cinfo, buffer, readLines);
 
         for (int i = 0; i < workComponents; ++i) {
+            const uint32_t rowBytes = avif->yuvRowBytes[targetChannel[i]];
             int linesRead = AVIF_MIN(targetRead[i] - alreadyRead[i], linesPerCall[i]);
             for (int j = 0; j < linesRead; ++j) {
-                memcpy(&avif->yuvPlanes[targetChannel[i]][avif->yuvRowBytes[targetChannel[i]] * (alreadyRead[i] + j)],
-                       buffer[i][j],
-                       avif->yuvRowBytes[targetChannel[i]]);
+                memcpy(dstRows[i], buffer[i][j], rowBytes);
+                dstRows[i] += rowBytes;
             }
             alreadyRead[i] += linesPerCall[i];
         }
@@ -1423,7 +1427,7 @@ static avifBool avifJPEGReadInternal(FILE * f,
         cinfo.out_color_space = JCS_RGB;
         jpeg_start_decompress(&cinfo);
 
-        int row_stride = cinfo.output_width * cinfo.output_components;
+        const JDIMENSION row_stride = cinfo.output_width * (JDIMENSION)cinfo.output_components;
         JSAMPARRAY buffer = (*cinfo.mem->alloc_sarray)((j_common_ptr)&cinfo, JPOOL_IMAGE, row_stride, 1);
 
         if (avif->matrixCoefficients == AVIF_MATRIX_COEFFICIENTS_YCGCO_RO) {
@@ -1454,12 +1458,11 @@ static avifBool avifJPEGReadInternal(FILE * f,
             goto cleanup;
         }
 
-        int row = 0;
+        uint8_t * pixelRow = rgb.pixels;
         while (cinfo.output_scanline < cinfo.output_height) {
             jpeg_read_scanlines(&cinfo, buffer, 1);
-            uint8_t * pixelRow = &rgb.pixels[row * rgb.rowBytes];
             memcpy(pixelRow, buffer[0], rgb.rowBytes);
-            ++row;
+            pixelRow += rgb.rowBytes;
         }
         if (avifImageRGBToYUV(avif, &rgb) != AVIF_RESULT_OK) {
             fprintf(stderr, "Conversion to YUV failed: %s\n", inputFilename);
@@ -1901,7 +1904,7 @@ avifBool avifJPEGWrite(const char * outputFilename, const avifImage * avif, int 
     }
 
     while (cinfo.next_scanline < cinfo.image_height) {
-        row_pointer[0] = &rgbView.pixels[cinfo.next_scanline * rgbView.rowBytes];
+        row_pointer[0] = &rgbView.pixels[(size_t)cinfo.next_scanline * rgbView.rowBytes];
         (void)jpeg_write_scanlines(&cinfo, row_pointer, 1);
     }
 
