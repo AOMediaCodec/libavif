@@ -3,6 +3,7 @@
 
 #include "avif/internal.h"
 
+#include <stdint.h>
 #include <stdlib.h>
 
 void * avifAlloc(size_t size)
@@ -20,6 +21,14 @@ void * avifAlloc(size_t size)
 void * avifCalloc(size_t count, size_t size)
 {
     return calloc(count, size);
+}
+
+void * avifAllocArray(size_t count, size_t size)
+{
+    if (count == 0 || size == 0 || count > SIZE_MAX / size) {
+        return NULL;
+    }
+    return avifAlloc(count * size);
 }
 
 void avifFree(void * p)

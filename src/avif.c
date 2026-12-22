@@ -390,7 +390,7 @@ avifResult avifImagePushProperty(avifImage * image, const uint8_t boxtype[4], co
     AVIF_CHECKERR(image->numProperties < SIZE_MAX / sizeof(avifImageItemProperty), AVIF_RESULT_INVALID_ARGUMENT);
     // Shallow copy the current properties.
     const size_t numProperties = image->numProperties + 1;
-    avifImageItemProperty * const properties = (avifImageItemProperty *)avifAlloc(numProperties * sizeof(properties[0]));
+    avifImageItemProperty * const properties = (avifImageItemProperty *)avifAllocArray(numProperties, sizeof(properties[0]));
     AVIF_CHECKERR(properties != NULL, AVIF_RESULT_OUT_OF_MEMORY);
     if (image->numProperties != 0) {
         memcpy(properties, image->properties, image->numProperties * sizeof(properties[0]));
@@ -730,7 +730,7 @@ avifResult avifRGBImageAllocatePixels(avifRGBImage * rgb)
     if (rgb->height > PTRDIFF_MAX / rowBytes) {
         return AVIF_RESULT_INVALID_ARGUMENT;
     }
-    rgb->pixels = (uint8_t *)avifAlloc((size_t)rowBytes * rgb->height);
+    rgb->pixels = (uint8_t *)avifAllocArray(rowBytes, rgb->height);
     AVIF_CHECKERR(rgb->pixels, AVIF_RESULT_OUT_OF_MEMORY);
     rgb->rowBytes = rowBytes;
     return AVIF_RESULT_OK;
