@@ -463,6 +463,28 @@ TEST(ImageSizeLimitTest, AllFormats) {
   }
 }
 
+TEST(JpegTest, WriteExceedingMaxDimensionFailsCleanly) {
+  // 65536 exceeds libjpeg's JPEG_MAX_DIMENSION (65500), triggering libjpeg's
+  // error_exit handler during jpeg_start_compress(). Without setjmp recovery,
+  // jpeg_std_error terminates the process via exit(1).
+  ImagePtr wide = testutil::CreateImage(/*width=*/65536, /*height=*/1,
+                                        /*depth=*/8, AVIF_PIXEL_FORMAT_YUV400,
+                                        AVIF_PLANES_YUV);
+  ASSERT_NE(wide, nullptr);
+  const uint32_t kGray[] = {128, 0, 0, 255};
+  testutil::FillImagePlain(wide.get(), kGray);
+  const std::string wide_path = testing::TempDir() + "invalid_65536x1.jpg";
+  EXPECT_FALSE(avifJPEGWrite(wide_path.c_str(), wide.get(), /*jpegQuality=*/90,
+                             AVIF_CHROMA_UPSAMPLING_AUTOMATIC));
+
+  ImagePtr empty(avifImageCreateEmpty());
+  ASSERT_NE(empty, nullptr);
+  const std::string empty_path = testing::TempDir() + "invalid_empty.jpg";
+  EXPECT_FALSE(avifJPEGWrite(empty_path.c_str(), empty.get(),
+                             /*jpegQuality=*/90,
+                             AVIF_CHROMA_UPSAMPLING_AUTOMATIC));
+}
+
 //------------------------------------------------------------------------------
 
 }  // namespace
