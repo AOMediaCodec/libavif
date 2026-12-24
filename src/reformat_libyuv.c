@@ -17,7 +17,9 @@ avifResult avifImageYUVToRGBLibYUV(const avifImage * image, avifRGBImage * rgb, 
     (void)image;
     (void)rgb;
     (void)reformatAlpha;
-    *alphaReformattedWithLibYUV = AVIF_FALSE;
+    if (alphaReformattedWithLibYUV) {
+        *alphaReformattedWithLibYUV = AVIF_FALSE;
+    }
     return AVIF_RESULT_NOT_IMPLEMENTED;
 }
 avifResult avifRGBImagePremultiplyAlphaLibYUV(avifRGBImage * rgb)
@@ -156,6 +158,10 @@ static int avifReorderARGBThenConvertToYUV(int (*ReorderARGB)(const uint8_t *, i
                                            int width,
                                            int height)
 {
+    if (width <= 0 || height <= 0 || src_stride_abgr < 0 || dst_stride_y < 0 || dst_stride_u < 0 || dst_stride_v < 0) {
+        return -1;
+    }
+
     // Only the vertically subsampled formats need to be processed by luma row pairs.
     avifPixelFormatInfo format_info;
     avifGetPixelFormatInfo(dst_format, &format_info);
@@ -182,23 +188,26 @@ static int avifReorderARGBThenConvertToYUV(int (*ReorderARGB)(const uint8_t *, i
         // allocating more than soft_allocation_limit, unless min_num_rows rows need more than that.
         num_allocated_rows = AVIF_MAX(1, soft_allocation_limit / (src_stride_argb * min_num_rows)) * min_num_rows;
     }
-    src_argb = (uint8_t *)avifAlloc(num_allocated_rows * src_stride_argb);
+    src_argb = (uint8_t *)avifAlloc((size_t)num_allocated_rows * (size_t)src_stride_argb);
     if (!src_argb) {
         return -1;
     }
 
-    for (int y = 0; y < height; y += num_allocated_rows) {
+    for (int y = 0; y < height;) {
         const int num_rows = AVIF_MIN(num_allocated_rows, height - y);
         if (ReorderARGB(src_abgr, src_stride_abgr, src_argb, src_stride_argb, width, num_rows) ||
             ConvertToYUV(src_argb, src_stride_argb, dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v, dst_stride_v, width, num_rows)) {
             avifFree(src_argb);
             return -1;
         }
-        src_abgr += (size_t)num_rows * src_stride_abgr;
-        dst_y += (size_t)num_rows * dst_stride_y;
-        // Either chroma is not vertically subsampled, num_rows is even, or this is the last iteration.
-        dst_u += (size_t)(num_rows >> format_info.chromaShiftY) * dst_stride_u;
-        dst_v += (size_t)(num_rows >> format_info.chromaShiftY) * dst_stride_v;
+        y += num_rows;
+        if (y < height) {
+            src_abgr += (size_t)num_rows * (size_t)src_stride_abgr;
+            dst_y += (size_t)num_rows * (size_t)dst_stride_y;
+            // Either chroma is not vertically subsampled or num_rows is even.
+            dst_u += (size_t)(num_rows >> format_info.chromaShiftY) * (size_t)dst_stride_u;
+            dst_v += (size_t)(num_rows >> format_info.chromaShiftY) * (size_t)dst_stride_v;
+        }
     }
     avifFree(src_argb);
     return 0;
@@ -273,6 +282,19 @@ static avifResult avifImageRGBToYUVLibYUV8bpc(avifImage * image, const avifRGBIm
 
 avifResult avifImageRGBToYUVLibYUV(avifImage * image, const avifRGBImage * rgb)
 {
+    if (!image || !rgb || !rgb->pixels || !image->yuvPlanes[AVIF_CHAN_Y]) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
+    if ((image->yuvRange != AVIF_RANGE_LIMITED && image->yuvRange != AVIF_RANGE_FULL) ||
+        ((int)rgb->format < 0 || rgb->format >= AVIF_RGB_FORMAT_COUNT) ||
+        ((int)image->yuvFormat < 0 || image->yuvFormat >= AVIF_PIXEL_FORMAT_COUNT)) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
+    if (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV400 && (!image->yuvPlanes[AVIF_CHAN_U] || !image->yuvPlanes[AVIF_CHAN_V] ||
+                                                         !image->yuvRowBytes[AVIF_CHAN_U] || !image->yuvRowBytes[AVIF_CHAN_V])) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
+
     // The width, height, and stride parameters of libyuv functions are all of the int type.
     if (image->width > INT_MAX || image->height > INT_MAX || image->yuvRowBytes[AVIF_CHAN_Y] > INT_MAX || rgb->rowBytes > INT_MAX) {
         return AVIF_RESULT_NOT_IMPLEMENTED;
@@ -299,28 +321,28 @@ avifResult avifImageRGBToYUVLibYUV8bpc(avifImage * image, const avifRGBImage * r
             // Lookup table for RGB To Y (monochrome).
             typedef int (*RGBtoY)(const uint8_t *, int, uint8_t *, int, int, int);
             // First dimension is for avifRange.
-            RGBtoY lutRgbToY[2][AVIF_RGB_FORMAT_COUNT] = { // AVIF_RANGE_LIMITED
-                                                           {
-                                                               //          // AVIF_RGB_FORMAT_
-                                                               NULL,       // RGB
-                                                               NULL,       // RGBA
-                                                               NULL,       // ARGB
-                                                               NULL,       // BGR
-                                                               ARGBToI400, // BGRA
-                                                               NULL,       // ABGR
-                                                               NULL,       // RGB_565
-                                                           },
-                                                           // AVIF_RANGE_FULL
-                                                           {
-                                                               //           // AVIF_RGB_FORMAT_
-                                                               RAWToJ400,   // RGB
-                                                               ABGRToJ400,  // RGBA
-                                                               NULL,        // ARGB
-                                                               RGB24ToJ400, // BGR
-                                                               ARGBToJ400,  // BGRA
-                                                               RGBAToJ400,  // ABGR
-                                                               NULL         // RGB_565
-                                                           }
+            static const RGBtoY lutRgbToY[2][AVIF_RGB_FORMAT_COUNT] = { // AVIF_RANGE_LIMITED
+                                                                        {
+                                                                            //          // AVIF_RGB_FORMAT_
+                                                                            NULL,       // RGB
+                                                                            NULL,       // RGBA
+                                                                            NULL,       // ARGB
+                                                                            NULL,       // BGR
+                                                                            ARGBToI400, // BGRA
+                                                                            NULL,       // ABGR
+                                                                            NULL,       // RGB_565
+                                                                        },
+                                                                        // AVIF_RANGE_FULL
+                                                                        {
+                                                                            //           // AVIF_RGB_FORMAT_
+                                                                            RAWToJ400,   // RGB
+                                                                            ABGRToJ400,  // RGBA
+                                                                            NULL,        // ARGB
+                                                                            RGB24ToJ400, // BGR
+                                                                            ARGBToJ400,  // BGRA
+                                                                            RGBAToJ400,  // ABGR
+                                                                            NULL         // RGB_565
+                                                                        }
             };
             RGBtoY rgbToY = lutRgbToY[image->yuvRange][rgb->format];
             if (rgbToY != NULL) {
@@ -338,7 +360,7 @@ avifResult avifImageRGBToYUVLibYUV8bpc(avifImage * image, const avifRGBImage * r
             // Lookup table for RGB To YUV Matrix (average filter).
             typedef int (*RGBtoYUV)(const uint8_t *, int, uint8_t *, int, uint8_t *, int, uint8_t *, int, int, int);
             // First dimension is for avifRange.
-            RGBtoYUV lutRgbToYuv[2][AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
+            static const RGBtoYUV lutRgbToYuv[2][AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
                 // AVIF_RANGE_LIMITED
                 {
                     // { NONE,    YUV444,    YUV422,    YUV420,    YUV400 }        // AVIF_RGB_FORMAT_
@@ -935,7 +957,22 @@ static avifResult avifImageDownshiftTo8bpc(const avifImage * image, avifImage * 
 
 IGNORE_CFI_ICALL avifResult avifImageYUVToRGBLibYUV(const avifImage * image, avifRGBImage * rgb, avifBool reformatAlpha, avifBool * alphaReformattedWithLibYUV)
 {
-    *alphaReformattedWithLibYUV = AVIF_FALSE;
+    if (alphaReformattedWithLibYUV) {
+        *alphaReformattedWithLibYUV = AVIF_FALSE;
+    }
+    if (!image || !rgb || !alphaReformattedWithLibYUV || !rgb->pixels || !image->yuvPlanes[AVIF_CHAN_Y]) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
+    if ((image->yuvRange != AVIF_RANGE_LIMITED && image->yuvRange != AVIF_RANGE_FULL) ||
+        ((int)rgb->format < 0 || rgb->format >= AVIF_RGB_FORMAT_COUNT) ||
+        ((int)image->yuvFormat < 0 || image->yuvFormat >= AVIF_PIXEL_FORMAT_COUNT)) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
+    if (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV400 && (!image->yuvPlanes[AVIF_CHAN_U] || !image->yuvPlanes[AVIF_CHAN_V] ||
+                                                         !image->yuvRowBytes[AVIF_CHAN_U] || !image->yuvRowBytes[AVIF_CHAN_V])) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
+
     // The width, height, and stride parameters of libyuv functions are all of the int type.
     if (image->width > INT_MAX || image->height > INT_MAX || image->yuvRowBytes[AVIF_CHAN_Y] > INT_MAX || rgb->rowBytes > INT_MAX) {
         return AVIF_RESULT_NOT_IMPLEMENTED;
@@ -1117,6 +1154,9 @@ avifResult avifRGBImagePremultiplyAlphaLibYUV(avifRGBImage * rgb)
 {
     // See if the current settings can be accomplished with libyuv, and use it (if possible).
 
+    if (!rgb || !rgb->pixels) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
     // The width, height, and stride parameters of libyuv functions are all of the int type.
     if (rgb->width > INT_MAX || rgb->height > INT_MAX || rgb->rowBytes > INT_MAX) {
         return AVIF_RESULT_NOT_IMPLEMENTED;
@@ -1143,6 +1183,9 @@ avifResult avifRGBImageUnpremultiplyAlphaLibYUV(avifRGBImage * rgb)
 {
     // See if the current settings can be accomplished with libyuv, and use it (if possible).
 
+    if (!rgb || !rgb->pixels) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
     // The width, height, and stride parameters of libyuv functions are all of the int type.
     if (rgb->width > INT_MAX || rgb->height > INT_MAX || rgb->rowBytes > INT_MAX) {
         return AVIF_RESULT_NOT_IMPLEMENTED;
@@ -1166,19 +1209,31 @@ avifResult avifRGBImageUnpremultiplyAlphaLibYUV(avifRGBImage * rgb)
 
 avifResult avifRGBImageToF16LibYUV(avifRGBImage * rgb)
 {
-    // The width, height, and stride parameters of libyuv functions are all of the int type.
-    if (rgb->width > INT_MAX || rgb->height > INT_MAX || rgb->rowBytes > INT_MAX) {
+    if (!rgb || !rgb->pixels) {
         return AVIF_RESULT_NOT_IMPLEMENTED;
     }
-    const float scale = 1.0f / ((1 << rgb->depth) - 1);
+    if ((rgb->depth != 10 && rgb->depth != 12 && rgb->depth != 16) ||
+        ((int)rgb->format < 0 || rgb->format >= AVIF_RGB_FORMAT_COUNT) || (rgb->format == AVIF_RGB_FORMAT_RGB_565)) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
+    const uint32_t channelCount = avifRGBFormatChannelCount(rgb->format);
+    const uint32_t pixelBytes = channelCount * 2;
+    // The width, height, and stride parameters of libyuv functions are all of the int type.
+    // HalfFloatPlane() takes width * channelCount as an int and requires an even byte stride
+    // covering at least one full row of 16-bit samples.
+    if (rgb->width > (uint32_t)INT_MAX / channelCount || rgb->height > INT_MAX || rgb->rowBytes > INT_MAX ||
+        (rgb->rowBytes & 1u) != 0 || rgb->width > rgb->rowBytes / pixelBytes) {
+        return AVIF_RESULT_NOT_IMPLEMENTED;
+    }
+    const float scale = 1.0f / (float)((1u << rgb->depth) - 1u);
     // Note: HalfFloatPlane requires the stride to be in bytes.
     const int result = HalfFloatPlane((const uint16_t *)rgb->pixels,
-                                      rgb->rowBytes,
+                                      (int)rgb->rowBytes,
                                       (uint16_t *)rgb->pixels,
-                                      rgb->rowBytes,
+                                      (int)rgb->rowBytes,
                                       scale,
-                                      rgb->width * avifRGBFormatChannelCount(rgb->format),
-                                      rgb->height);
+                                      (int)(rgb->width * channelCount),
+                                      (int)rgb->height);
     return (result == 0) ? AVIF_RESULT_OK : AVIF_RESULT_INVALID_ARGUMENT;
 }
 
