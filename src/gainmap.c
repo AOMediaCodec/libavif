@@ -379,7 +379,7 @@ cleanup:
 // Create a gain map.
 
 // Returns the index of the histogram bucket for a given value, for a histogram with 'numBuckets' buckets,
-// and values ranging in [bucketMin, bucketMax] (values outside of the range are added to the first/last buckets).
+// and values ranging in [bucketMin, bucketMax] (values outside of the range are added to the first/last buckets).
 static int avifValueToBucketIdx(float v, float bucketMin, float bucketMax, int numBuckets)
 {
     v = AVIF_CLAMP(v, bucketMin, bucketMax);
