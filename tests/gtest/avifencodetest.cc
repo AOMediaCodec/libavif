@@ -1,6 +1,7 @@
 // Copyright 2023 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <climits>
 #include <iostream>
 
 #include "avif/avif.h"
@@ -28,6 +29,31 @@ TEST(BasicTest, Encode) {
   // Uncomment to save the generated file to disk.
   // std::ofstream(testing::TempDir() + "avifencodetest.avif", std::ios::binary)
   //     .write(reinterpret_cast<char*>(encoded.data), encoded.size);
+}
+
+//------------------------------------------------------------------------------
+
+TEST(BasicTest, EncodeWithOutOfRangeQuantizers) {
+  ImagePtr image = testutil::ReadImage(data_path, "paris_exif_xmp_icc.jpg");
+  ASSERT_NE(image, nullptr);
+
+  const int quantizer_pairs[][2] = {{INT_MIN, INT_MIN},
+                                    {INT_MAX, INT_MAX},
+                                    {INT_MIN, INT_MAX}};
+  for (const auto& quantizer_pair : quantizer_pairs) {
+    EncoderPtr encoder(avifEncoderCreate());
+    ASSERT_NE(encoder, nullptr);
+    // quality/qualityAlpha are AVIF_QUALITY_DEFAULT, so they are derived
+    // from the quantizers. Averaging extreme out-of-range quantizers must
+    // not overflow.
+    encoder->minQuantizer = quantizer_pair[0];
+    encoder->maxQuantizer = quantizer_pair[1];
+    encoder->minQuantizerAlpha = quantizer_pair[0];
+    encoder->maxQuantizerAlpha = quantizer_pair[1];
+    testutil::AvifRwData encoded;
+    ASSERT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
+              AVIF_RESULT_OK);
+  }
 }
 
 //------------------------------------------------------------------------------

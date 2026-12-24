@@ -1289,7 +1289,11 @@ static int avifGetQuality(int quality, int minQuantizer, int maxQuantizer)
     if (quality == AVIF_QUALITY_DEFAULT) {
         // In older libavif releases, avifEncoder didn't have the quality and qualityAlpha fields.
         // Supply a default value for quality.
-        quantizer = (minQuantizer + maxQuantizer) / 2;
+        // Average in int64_t so extreme out-of-range values cannot overflow
+        // before the clamp. Preserves the previous result for every pair whose
+        // sum did not overflow int, including asymmetric out-of-range pairs
+        // (clamping each quantizer first would change those).
+        quantizer = (int)(((int64_t)minQuantizer + maxQuantizer) / 2);
         quantizer = AVIF_CLAMP(quantizer, 0, 63);
         quality = ((63 - quantizer) * 100 + 31) / 63;
     } else {
