@@ -1353,6 +1353,109 @@ TEST(ToneMapTest, ToneMapRGBPaddedBaseStride) {
   avifRGBImageFreePixels(&tone_mapped);
 }
 
+// Encodes a float as an IEEE 754 half-float. The tests below only use values
+// that are exactly representable, so simple truncation is sufficient.
+uint16_t FloatToF16(float v) {
+  uint32_t bits;
+  memcpy(&bits, &v, sizeof(bits));
+  const uint16_t sign = (bits >> 16) & 0x8000;
+  const int32_t exponent = ((bits >> 23) & 0xFF) - 127 + 15;
+  const uint16_t mantissa = (bits >> 13) & 0x3FF;
+  if (exponent <= 0) {
+    return sign;  // Flushed to zero; no subnormals are used here.
+  }
+  if (exponent >= 31) {
+    return static_cast<uint16_t>(sign | 0x7C00);  // Infinity.
+  }
+  return static_cast<uint16_t>(sign | (exponent << 10) | mantissa);
+}
+
+// avifSetRGBAPixel() requires every channel to be within [0, 1] and asserts
+// so in debug builds. Base pixel values are not bound by that contract: an
+// HDR image can legitimately store values above 1.0, and an isFloat buffer
+// can contain any half-float bit pattern, including NaN. When tone mapping
+// is a no-op (weight 0) and the output color space matches the base, the
+// early exit used to forward such values unclamped, tripping the
+// avifSetRGBAPixel() assertion in debug builds and wrapping out-of-range
+// samples modulo the destination depth in release builds.
+TEST(ToneMapTest, ToneMapClampsOutOfRangeBasePixels) {
+  constexpr uint32_t kWidth = 2;
+  constexpr uint32_t kHeight = 1;
+
+  GainMapPtr gain_map(avifGainMapCreate());
+  ASSERT_NE(gain_map, nullptr);
+  for (int c = 0; c < 3; ++c) {
+    gain_map->gainMapMin[c] = {0, 1};
+    gain_map->gainMapMax[c] = {1, 1};
+    gain_map->gainMapGamma[c] = {1, 1};
+    gain_map->baseOffset[c] = {0, 64};
+    gain_map->alternateOffset[c] = {0, 64};
+  }
+  // baseHdrHeadroom 0 and a target headroom of 0 give a weight of 0, so the
+  // "nothing to tone map" path runs.
+  gain_map->baseHdrHeadroom = {0, 1};
+  gain_map->alternateHdrHeadroom = {1, 1};
+  gain_map->useBaseColorSpace = AVIF_TRUE;
+  gain_map->image =
+      avifImageCreate(kWidth, kHeight, 8, AVIF_PIXEL_FORMAT_YUV400);
+  ASSERT_NE(gain_map->image, nullptr);
+  ASSERT_EQ(avifImageAllocatePlanes(gain_map->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+
+  avifRGBImage base = {};
+  base.width = kWidth;
+  base.height = kHeight;
+  base.depth = 16;
+  base.format = AVIF_RGB_FORMAT_RGBA;
+  base.isFloat = AVIF_TRUE;  // Half-float pixels.
+  const uint32_t pixel_size = avifRGBImagePixelSize(&base);
+  base.rowBytes = kWidth * pixel_size;
+  std::vector<uint8_t> base_pixels((size_t)base.rowBytes * base.height);
+  base.pixels = base_pixels.data();
+  uint16_t* base16 = reinterpret_cast<uint16_t*>(base.pixels);
+  // First pixel: HDR values above 1.0 and an alpha far outside [0, 1].
+  base16[0] = FloatToF16(2.0f);
+  base16[1] = FloatToF16(1.5f);
+  base16[2] = FloatToF16(0.25f);
+  base16[3] = 0x7E00;  // Decodes to 98304.0, far outside [0, 1].
+  // Second pixel: the half-float maximum and regular values.
+  base16[4] = FloatToF16(65504.0f);
+  base16[5] = FloatToF16(1.0f);
+  base16[6] = FloatToF16(0.0f);
+  base16[7] = FloatToF16(0.5f);
+
+  // avifRGBImageApplyGainMap() allocates the output itself, so only the
+  // fields it does not set are needed here.
+  avifRGBImage tone_mapped = {};
+  tone_mapped.depth = 8;
+  tone_mapped.format = AVIF_RGB_FORMAT_RGBA;
+
+  avifDiagnostics diag;
+  avifDiagnosticsClearError(&diag);
+  ASSERT_EQ(avifRGBImageApplyGainMap(
+                &base, AVIF_COLOR_PRIMARIES_BT709,
+                AVIF_TRANSFER_CHARACTERISTICS_SRGB, gain_map.get(),
+                /*hdrHeadroom=*/0.0f, AVIF_COLOR_PRIMARIES_BT709,
+                AVIF_TRANSFER_CHARACTERISTICS_SRGB, &tone_mapped,
+                /*clli=*/nullptr, &diag),
+            AVIF_RESULT_OK)
+      << diag.error;
+
+  // Out-of-range values clamp to the representable range instead of wrapping
+  // modulo the destination depth.
+  const uint8_t* out = tone_mapped.pixels;
+  EXPECT_EQ(out[0], 255);  // 2.0 clamped.
+  EXPECT_EQ(out[1], 255);  // 1.5 clamped.
+  EXPECT_EQ(out[2], 64);   // 0.25.
+  EXPECT_EQ(out[3], 255);  // 98304 alpha clamped.
+  EXPECT_EQ(out[4], 255);  // 65504 clamped.
+  EXPECT_EQ(out[5], 255);  // 1.0.
+  EXPECT_EQ(out[6], 0);    // 0.0.
+  EXPECT_EQ(out[7], 128);  // 0.5.
+
+  avifRGBImageFreePixels(&tone_mapped);
+}
+
 // Tone mapping needs the gain map pixel data. With the default
 // avifDecoder::imageContentToDecode, the gain map metadata is read but
 // gainMap->image is left null. Tone mapping such an image should return an
