@@ -168,9 +168,16 @@ avifResult avifRGBImageApplyGainMap(const avifRGBImage * baseImage,
                         avifLinearRGBConvertColorSpace(basePixelRGBA, conversionCoeffs);
                     }
                     avifTransferFunctionApply(&linearToGamma, basePixelRGBA);
-                    for (int c = 0; c < 3; ++c) {
-                        basePixelRGBA[c] = avifNanSafeClamp(basePixelRGBA[c]);
-                    }
+                }
+                // avifSetRGBAPixel() requires all four channels to be within [0, 1]: it asserts
+                // that in debug builds, and a value outside that range converts to an invalid
+                // (mod-wrapped) sample in release builds. Base pixels are not bound by that
+                // contract: HDR pixel values can legitimately exceed 1.0, and the bit patterns
+                // of a half-float (isFloat) buffer decode to arbitrary finite values far
+                // outside [0, 1]. So clamp in all cases, not only when a transfer or primaries
+                // conversion happened above, and include alpha, which no path clamped before.
+                for (int c = 0; c < 4; ++c) {
+                    basePixelRGBA[c] = avifNanSafeClamp(basePixelRGBA[c]);
                 }
                 avifSetRGBAPixel(toneMappedImage, i, j, &toneMappedPixelRGBInfo, basePixelRGBA);
             }
@@ -299,7 +306,7 @@ avifResult avifRGBImageApplyGainMap(const avifRGBImage * baseImage,
                 toneMappedPixelRGBA[c] = avifNanSafeClamp(toneMappedPixelRGBA[c]);
             }
 
-            toneMappedPixelRGBA[3] = basePixelRGBA[3]; // Alpha is unaffected by tone mapping.
+            toneMappedPixelRGBA[3] = avifNanSafeClamp(basePixelRGBA[3]); // Alpha is unaffected by tone mapping but still has to be in [0, 1] for avifSetRGBAPixel().
             rgbSumLinear += pixelRgbMaxLinear;
             avifSetRGBAPixel(toneMappedImage, i, j, &toneMappedPixelRGBInfo, toneMappedPixelRGBA);
         }
@@ -372,7 +379,7 @@ cleanup:
 // Create a gain map.
 
 // Returns the index of the histogram bucket for a given value, for a histogram with 'numBuckets' buckets,
-// and values ranging in [bucketMin, bucketMax] (values outside of the range are added to the first/last buckets).
+// and values ranging in [bucketMin, bucketMax]\u00a0(values outside of the range are added to the first/last buckets).
 static int avifValueToBucketIdx(float v, float bucketMin, float bucketMax, int numBuckets)
 {
     v = AVIF_CLAMP(v, bucketMin, bucketMax);
