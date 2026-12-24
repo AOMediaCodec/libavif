@@ -90,7 +90,7 @@ avifBool avifArrayCreate(void * arrayStruct, uint32_t elementSize, uint32_t init
     arr->elementSize = elementSize ? elementSize : 1;
     arr->count = 0;
     arr->capacity = initialCapacity;
-    if (arr->capacity > SIZE_MAX / arr->elementSize) {
+    if (arr->capacity == 0 || arr->capacity > SIZE_MAX / arr->elementSize) {
         arr->ptr = NULL;
         arr->capacity = 0;
         return AVIF_FALSE;
