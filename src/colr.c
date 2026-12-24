@@ -26,11 +26,14 @@ static const struct avifColorPrimariesTable avifColorPrimariesTables[] = {
     { AVIF_COLOR_PRIMARIES_SMPTE432, "SMPTE EG 432-1 (DCI P3)", { 0.680f, 0.320f, 0.265f, 0.690f, 0.150f, 0.060f, 0.3127f, 0.3290f } },
     { AVIF_COLOR_PRIMARIES_EBU3213, "EBU Tech. 3213-E", { 0.630f, 0.340f, 0.295f, 0.605f, 0.155f, 0.077f, 0.3127f, 0.3290f } }
 };
-static const int avifColorPrimariesTableSize = sizeof(avifColorPrimariesTables) / sizeof(avifColorPrimariesTables[0]);
+static const size_t avifColorPrimariesTableSize = sizeof(avifColorPrimariesTables) / sizeof(avifColorPrimariesTables[0]);
 
 void avifColorPrimariesGetValues(avifColorPrimaries acp, float outPrimaries[8])
 {
-    for (int i = 0; i < avifColorPrimariesTableSize; ++i) {
+    if (outPrimaries == NULL) {
+        return;
+    }
+    for (size_t i = 0; i < avifColorPrimariesTableSize; ++i) {
         if (avifColorPrimariesTables[i].colorPrimariesEnum == acp) {
             memcpy(outPrimaries, avifColorPrimariesTables[i].primaries, sizeof(avifColorPrimariesTables[i].primaries));
             return;
@@ -58,8 +61,11 @@ avifColorPrimaries avifColorPrimariesFind(const float inPrimaries[8], const char
     if (outName) {
         *outName = NULL;
     }
+    if (inPrimaries == NULL) {
+        return AVIF_COLOR_PRIMARIES_UNKNOWN;
+    }
 
-    for (int i = 0; i < avifColorPrimariesTableSize; ++i) {
+    for (size_t i = 0; i < avifColorPrimariesTableSize; ++i) {
         if (primariesMatch(inPrimaries, avifColorPrimariesTables[i].primaries)) {
             if (outName) {
                 *outName = avifColorPrimariesTables[i].name;
@@ -132,7 +138,7 @@ static const struct avifMatrixCoefficientsTable matrixCoefficientsTables[] = {
     //{ AVIF_MATRIX_COEFFICIENTS_ICTCP, "BT.2100-0 ICtCp", 0.0f, 0.0f }, // FIXME: This can't represent using Kr and Kb.
 };
 
-static const int avifMatrixCoefficientsTableSize = sizeof(matrixCoefficientsTables) / sizeof(matrixCoefficientsTables[0]);
+static const size_t avifMatrixCoefficientsTableSize = sizeof(matrixCoefficientsTables) / sizeof(matrixCoefficientsTables[0]);
 
 static avifBool calcYUVInfoFromCICP(const avifImage * image, float coeffs[3])
 {
@@ -140,7 +146,7 @@ static avifBool calcYUVInfoFromCICP(const avifImage * image, float coeffs[3])
         avifColorPrimariesComputeYCoeffs(image->colorPrimaries, coeffs);
         return AVIF_TRUE;
     } else {
-        for (int i = 0; i < avifMatrixCoefficientsTableSize; ++i) {
+        for (size_t i = 0; i < avifMatrixCoefficientsTableSize; ++i) {
             const struct avifMatrixCoefficientsTable * const table = &matrixCoefficientsTables[i];
             if (table->matrixCoefficientsEnum == image->matrixCoefficients) {
                 coeffs[0] = table->kr;
@@ -176,15 +182,21 @@ void avifCalcYUVCoefficients(const avifImage * image, float * outR, float * outG
     float kg = 1.0f - kr - kb;
 
     float coeffs[3];
-    if (calcYUVInfoFromCICP(image, coeffs)) {
+    if (image != NULL && calcYUVInfoFromCICP(image, coeffs)) {
         kr = coeffs[0];
         kg = coeffs[1];
         kb = coeffs[2];
     }
 
-    *outR = kr;
-    *outG = kg;
-    *outB = kb;
+    if (outR != NULL) {
+        *outR = kr;
+    }
+    if (outG != NULL) {
+        *outG = kg;
+    }
+    if (outB != NULL) {
+        *outB = kb;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -213,9 +225,22 @@ struct avifTransferCharacteristicsTable
     avifTransferChannelFunction toGamma;
 };
 
+// NaN-safe clamp to [0.0f, 1.0f]. AVIF_CLAMP passes NaN through because IEEE 754
+// comparisons with NaN always return false.
+static float avifClamp01(float v)
+{
+    if (!(v > 0.0f)) {
+        return 0.0f;
+    }
+    if (v >= 1.0f) {
+        return 1.0f;
+    }
+    return v;
+}
+
 static float avifToLinear709(float gamma)
 {
-    if (gamma < 0.0f) {
+    if (!(gamma > 0.0f)) {
         return 0.0f;
     } else if (gamma < 4.5f * 0.018053968510807f) {
         return gamma / 4.5f;
@@ -228,7 +253,7 @@ static float avifToLinear709(float gamma)
 
 static float avifToGamma709(float linear)
 {
-    if (linear < 0.0f) {
+    if (!(linear > 0.0f)) {
         return 0.0f;
     } else if (linear < 0.018053968510807f) {
         return linear * 4.5f;
@@ -241,27 +266,27 @@ static float avifToGamma709(float linear)
 
 static float avifToLinear470M(float gamma)
 {
-    return powf(AVIF_CLAMP(gamma, 0.0f, 1.0f), 2.2f);
+    return powf(avifClamp01(gamma), 2.2f);
 }
 
 static float avifToGamma470M(float linear)
 {
-    return powf(AVIF_CLAMP(linear, 0.0f, 1.0f), 1.0f / 2.2f);
+    return powf(avifClamp01(linear), 1.0f / 2.2f);
 }
 
 static float avifToLinear470BG(float gamma)
 {
-    return powf(AVIF_CLAMP(gamma, 0.0f, 1.0f), 2.8f);
+    return powf(avifClamp01(gamma), 2.8f);
 }
 
 static float avifToGamma470BG(float linear)
 {
-    return powf(AVIF_CLAMP(linear, 0.0f, 1.0f), 1.0f / 2.8f);
+    return powf(avifClamp01(linear), 1.0f / 2.8f);
 }
 
 static float avifToLinearSMPTE240(float gamma)
 {
-    if (gamma < 0.0f) {
+    if (!(gamma > 0.0f)) {
         return 0.0f;
     } else if (gamma < 4.0f * 0.022821585529445f) {
         return gamma / 4.0f;
@@ -274,7 +299,7 @@ static float avifToLinearSMPTE240(float gamma)
 
 static float avifToGammaSMPTE240(float linear)
 {
-    if (linear < 0.0f) {
+    if (!(linear > 0.0f)) {
         return 0.0f;
     } else if (linear < 0.022821585529445f) {
         return linear * 4.0f;
@@ -287,36 +312,38 @@ static float avifToGammaSMPTE240(float linear)
 
 static float avifToGammaLinear(float gamma)
 {
-    return AVIF_CLAMP(gamma, 0.0f, 1.0f);
+    return avifClamp01(gamma);
 }
 
 static float avifToLinearLog100(float gamma)
 {
     // The function is non-bijective so choose the middle of [0, 0.01].
     const float mid_interval = 0.01f / 2.f;
-    return (gamma <= 0.0f) ? mid_interval : powf(10.0f, 2.f * (AVIF_MIN(gamma, 1.f) - 1.0f));
+    return !(gamma > 0.0f) ? mid_interval : powf(10.0f, 2.f * (AVIF_MIN(gamma, 1.f) - 1.0f));
 }
 
 static float avifToGammaLog100(float linear)
 {
-    return linear <= 0.01f ? 0.0f : 1.0f + log10f(AVIF_MIN(linear, 1.0f)) / 2.0f;
+    return !(linear > 0.01f) ? 0.0f : 1.0f + log10f(AVIF_MIN(linear, 1.0f)) / 2.0f;
 }
 
 static float avifToLinearLog100Sqrt10(float gamma)
 {
     // The function is non-bijective so choose the middle of [0, 0.00316227766f].
     const float mid_interval = 0.00316227766f / 2.f;
-    return (gamma <= 0.0f) ? mid_interval : powf(10.0f, 2.5f * (AVIF_MIN(gamma, 1.f) - 1.0f));
+    return !(gamma > 0.0f) ? mid_interval : powf(10.0f, 2.5f * (AVIF_MIN(gamma, 1.f) - 1.0f));
 }
 
 static float avifToGammaLog100Sqrt10(float linear)
 {
-    return linear <= 0.00316227766f ? 0.0f : 1.0f + log10f(AVIF_MIN(linear, 1.0f)) / 2.5f;
+    return !(linear > 0.00316227766f) ? 0.0f : 1.0f + log10f(AVIF_MIN(linear, 1.0f)) / 2.5f;
 }
 
 static float avifToLinearIEC61966(float gamma)
 {
-    if (gamma < -4.5f * 0.018053968510807f) {
+    if (isnan(gamma)) {
+        return 0.0f;
+    } else if (gamma < -4.5f * 0.018053968510807f) {
         return -powf((gamma - 0.09929682680944f) / -1.09929682680944f, 1.0f / 0.45f);
     } else if (gamma < 4.5f * 0.018053968510807f) {
         return gamma / 4.5f;
@@ -327,7 +354,9 @@ static float avifToLinearIEC61966(float gamma)
 
 static float avifToGammaIEC61966(float linear)
 {
-    if (linear < -0.018053968510807f) {
+    if (isnan(linear)) {
+        return 0.0f;
+    } else if (linear < -0.018053968510807f) {
         return -1.09929682680944f * powf(-linear, 0.45f) + 0.09929682680944f;
     } else if (linear < 0.018053968510807f) {
         return linear * 4.5f;
@@ -338,7 +367,9 @@ static float avifToGammaIEC61966(float linear)
 
 static float avifToLinearBT1361(float gamma)
 {
-    if (gamma < -0.25f) {
+    if (isnan(gamma)) {
+        return 0.0f;
+    } else if (gamma < -0.25f) {
         return -0.25f;
     } else if (gamma < 0.0f) {
         return powf((gamma - 0.02482420670236f) / -0.27482420670236f, 1.0f / 0.45f) / -4.0f;
@@ -353,7 +384,9 @@ static float avifToLinearBT1361(float gamma)
 
 static float avifToGammaBT1361(float linear)
 {
-    if (linear < -0.25f) {
+    if (isnan(linear)) {
+        return 0.0f;
+    } else if (linear < -0.25f) {
         return -0.25f;
     } else if (linear < 0.0f) {
         return -0.27482420670236f * powf(-4.0f * linear, 0.45f) + 0.02482420670236f;
@@ -368,7 +401,7 @@ static float avifToGammaBT1361(float linear)
 
 static float avifToLinearSRGB(float gamma)
 {
-    if (gamma < 0.0f) {
+    if (!(gamma > 0.0f)) {
         return 0.0f;
     } else if (gamma < 12.92f * 0.0030412825601275209f) {
         return gamma / 12.92f;
@@ -381,7 +414,7 @@ static float avifToLinearSRGB(float gamma)
 
 static float avifToGammaSRGB(float linear)
 {
-    if (linear < 0.0f) {
+    if (!(linear > 0.0f)) {
         return 0.0f;
     } else if (linear < 0.0030412825601275209f) {
         return linear * 12.92f;
@@ -398,40 +431,44 @@ static float avifToGammaSRGB(float linear)
 
 static float avifToLinearPQ(float gamma)
 {
-    if (gamma > 0.0f) {
-        const float powGamma = powf(gamma, 1.0f / 78.84375f);
-        const float num = AVIF_MAX(powGamma - 0.8359375f, 0.0f);
-        const float den = AVIF_MAX(18.8515625f - 18.6875f * powGamma, FLT_MIN);
-        const float linear = powf(num / den, 1.0f / 0.1593017578125f);
-        // Scale so that SDR white is 1.0 (extended SDR).
-        return linear * PQ_MAX_NITS / SDR_WHITE_NITS;
-    } else {
+    if (!(gamma > 0.0f)) {
         return 0.0f;
     }
+    if (gamma >= 1.0f) {
+        return PQ_MAX_NITS / SDR_WHITE_NITS;
+    }
+    const float powGamma = powf(gamma, 1.0f / 78.84375f);
+    const float num = AVIF_MAX(powGamma - 0.8359375f, 0.0f);
+    const float den = AVIF_MAX(18.8515625f - 18.6875f * powGamma, FLT_MIN);
+    const float linear = powf(num / den, 1.0f / 0.1593017578125f);
+    // Scale so that SDR white is 1.0 (extended SDR).
+    return linear * (PQ_MAX_NITS / SDR_WHITE_NITS);
 }
 
 static float avifToGammaPQ(float linear)
 {
-    if (linear > 0.0f) {
-        // Scale from extended SDR range to [0.0, 1.0].
-        linear = AVIF_CLAMP(linear * SDR_WHITE_NITS / PQ_MAX_NITS, 0.0f, 1.0f);
-        const float powLinear = powf(linear, 0.1593017578125f);
-        const float num = 0.1640625f * powLinear - 0.1640625f;
-        const float den = 1.0f + 18.6875f * powLinear;
-        return powf(1.0f + num / den, 78.84375f);
-    } else {
+    if (!(linear > 0.0f)) {
         return 0.0f;
     }
+    // Scale from extended SDR range to [0.0, 1.0].
+    const float scaled = linear * (SDR_WHITE_NITS / PQ_MAX_NITS);
+    if (scaled >= 1.0f) {
+        return 1.0f;
+    }
+    const float powLinear = powf(scaled, 0.1593017578125f);
+    const float num = 0.1640625f * powLinear - 0.1640625f;
+    const float den = 1.0f + 18.6875f * powLinear;
+    return powf(1.0f + num / den, 78.84375f);
 }
 
 static float avifToLinearSMPTE428(float gamma)
 {
-    return powf(AVIF_MAX(gamma, 0.0f), 2.6f) / 0.91655527974030934f;
+    return powf(avifClamp01(gamma), 2.6f) / 0.91655527974030934f;
 }
 
 static float avifToGammaSMPTE428(float linear)
 {
-    return powf(0.91655527974030934f * AVIF_MAX(linear, 0.0f), 1.0f / 2.6f);
+    return powf(avifClamp01(0.91655527974030934f * linear), 1.0f / 2.6f);
 }
 
 #define HLG_OOTF_GAMMA 1.2f
@@ -494,7 +531,7 @@ static void avifToGammaHLG(float rgb[3], const float yCoeffs[3])
     // Scale from extended SDR range to [0.0, 1.0] (1.0 = HLG_PEAK_LUMINANCE_NITS) and clamp.
     const float invPeakScale = SDR_WHITE_NITS / HLG_PEAK_LUMINANCE_NITS;
     for (int c = 0; c < 3; ++c) {
-        rgb[c] = AVIF_CLAMP(rgb[c] * invPeakScale, 0.0f, 1.0f);
+        rgb[c] = avifClamp01(rgb[c] * invPeakScale);
     }
 
     // Inverse OOTF (Note 5i): E_S = Y_D^((1 - gamma) / gamma) * F_D,
@@ -535,12 +572,12 @@ static const struct avifTransferCharacteristicsTable transferCharacteristicsTabl
     // couples all three RGB channels using color-primaries-dependent luminance weights.
 };
 
-static const int avifTransferCharacteristicsTableSize =
+static const size_t avifTransferCharacteristicsTableSize =
     sizeof(transferCharacteristicsTables) / sizeof(transferCharacteristicsTables[0]);
 
 static const struct avifTransferCharacteristicsTable * avifFindTransferCharacteristics(avifTransferCharacteristics atc)
 {
-    for (int i = 0; i < avifTransferCharacteristicsTableSize; ++i) {
+    for (size_t i = 0; i < avifTransferCharacteristicsTableSize; ++i) {
         if (transferCharacteristicsTables[i].transferCharacteristicsEnum == atc) {
             return &transferCharacteristicsTables[i];
         }
@@ -550,6 +587,9 @@ static const struct avifTransferCharacteristicsTable * avifFindTransferCharacter
 
 void avifTransferFunctionInitGammaToLinear(avifTransferFunction * tf, avifTransferCharacteristics atc, avifColorPrimaries colorPrimaries)
 {
+    if (tf == NULL) {
+        return;
+    }
     memset(tf, 0, sizeof(*tf));
     if (atc == AVIF_TRANSFER_CHARACTERISTICS_HLG) {
         tf->rgbFunc = avifToLinearHLG;
@@ -562,6 +602,9 @@ void avifTransferFunctionInitGammaToLinear(avifTransferFunction * tf, avifTransf
 
 void avifTransferFunctionInitLinearToGamma(avifTransferFunction * tf, avifTransferCharacteristics atc, avifColorPrimaries colorPrimaries)
 {
+    if (tf == NULL) {
+        return;
+    }
     memset(tf, 0, sizeof(*tf));
     if (atc == AVIF_TRANSFER_CHARACTERISTICS_HLG) {
         tf->rgbFunc = avifToGammaHLG;
@@ -574,9 +617,12 @@ void avifTransferFunctionInitLinearToGamma(avifTransferFunction * tf, avifTransf
 
 void avifTransferFunctionApply(const avifTransferFunction * tf, float rgb[3])
 {
+    if (tf == NULL || rgb == NULL) {
+        return;
+    }
     if (tf->rgbFunc != NULL) {
         tf->rgbFunc(rgb, tf->yCoeffs);
-    } else {
+    } else if (tf->perChannelFunc != NULL) {
         for (int c = 0; c < 3; ++c) {
             rgb[c] = tf->perChannelFunc(rgb[c]);
         }
@@ -585,6 +631,9 @@ void avifTransferFunctionApply(const avifTransferFunction * tf, float rgb[3])
 
 void avifColorPrimariesComputeYCoeffs(avifColorPrimaries colorPrimaries, float coeffs[3])
 {
+    if (coeffs == NULL) {
+        return;
+    }
     float primaries[8];
     avifColorPrimariesGetValues(colorPrimaries, primaries);
     float const rX = primaries[0];
@@ -599,12 +648,18 @@ void avifColorPrimariesComputeYCoeffs(avifColorPrimaries colorPrimaries, float c
     float const gZ = 1.0f - (gX + gY); // (Eq. 35)
     float const bZ = 1.0f - (bX + bY); // (Eq. 36)
     float const wZ = 1.0f - (wX + wY); // (Eq. 37)
-    float const kr = (rY * (wX * (gY * bZ - bY * gZ) + wY * (bX * gZ - gX * bZ) + wZ * (gX * bY - bX * gY))) /
-                     (wY * (rX * (gY * bZ - bY * gZ) + gX * (bY * rZ - rY * bZ) + bX * (rY * gZ - gY * rZ)));
+    float const den = wY * (rX * (gY * bZ - bY * gZ) + gX * (bY * rZ - rY * bZ) + bX * (rY * gZ - gY * rZ));
+    if (!(fabsf(den) > 0.0f)) {
+        // Fallback to BT.709 coefficients if primaries are degenerate.
+        coeffs[0] = 0.2126f;
+        coeffs[2] = 0.0722f;
+        coeffs[1] = 1.0f - coeffs[0] - coeffs[2];
+        return;
+    }
     // (Eq. 32)
-    float const kb = (bY * (wX * (rY * gZ - gY * rZ) + wY * (gX * rZ - rX * gZ) + wZ * (rX * gY - gX * rY))) /
-                     (wY * (rX * (gY * bZ - bY * gZ) + gX * (bY * rZ - rY * bZ) + bX * (rY * gZ - gY * rZ)));
+    float const kr = (rY * (wX * (gY * bZ - bY * gZ) + wY * (bX * gZ - gX * bZ) + wZ * (gX * bY - bX * gY))) / den;
     // (Eq. 33)
+    float const kb = (bY * (wX * (rY * gZ - gY * rZ) + wY * (gX * rZ - rX * gZ) + wZ * (rX * gY - gX * rY))) / den;
     coeffs[0] = kr;
     coeffs[2] = kb;
     coeffs[1] = 1.0f - coeffs[0] - coeffs[2];

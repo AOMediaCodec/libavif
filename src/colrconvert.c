@@ -3,154 +3,187 @@
 
 #include "avif/internal.h"
 
+#include <float.h>
 #include <math.h>
+#include <string.h>
 
 static const double epsilon = 1e-12;
 
+typedef struct avifMat3
+{
+    double m[3][3];
+} avifMat3;
+
+static avifBool avifMatIsFinite(const avifMat3 * M)
+{
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            if (!isfinite(M->m[i][j])) {
+                return AVIF_FALSE;
+            }
+        }
+    }
+    return AVIF_TRUE;
+}
+
 static avifBool avifXyToXYZ(const float xy[2], double XYZ[3])
 {
-    if (fabsf(xy[1]) < epsilon) {
+    const double x = (double)xy[0];
+    const double y = (double)xy[1];
+    if (!isfinite(x) || !isfinite(y) || !(fabs(y) >= epsilon)) {
         return AVIF_FALSE;
     }
 
-    const double factor = 1.0 / xy[1];
-    XYZ[0] = xy[0] * factor;
-    XYZ[1] = 1;
-    XYZ[2] = (1 - xy[0] - xy[1]) * factor;
+    const double factor = 1.0 / y;
+    XYZ[0] = x * factor;
+    XYZ[1] = 1.0;
+    XYZ[2] = (1.0 - x - y) * factor;
 
-    return AVIF_TRUE;
+    return isfinite(XYZ[0]) && isfinite(XYZ[2]);
 }
 
-// Computes I = M^-1. Returns false if M seems to be singular.
-static avifBool avifMatInv(double M[3][3], double I[3][3])
+// Computes I = M^-1. Returns false if M is singular or non-finite. Safe when I aliases M.
+static avifBool avifMatInv(const avifMat3 * M, avifMat3 * I)
 {
-    double det = M[0][0] * (M[1][1] * M[2][2] - M[2][1] * M[1][2]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
-                 M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
-    if (fabs(det) < epsilon) {
+    const double det = M->m[0][0] * (M->m[1][1] * M->m[2][2] - M->m[2][1] * M->m[1][2]) -
+                       M->m[0][1] * (M->m[1][0] * M->m[2][2] - M->m[1][2] * M->m[2][0]) +
+                       M->m[0][2] * (M->m[1][0] * M->m[2][1] - M->m[1][1] * M->m[2][0]);
+    if (!isfinite(det) || !(fabs(det) >= epsilon)) {
         return AVIF_FALSE;
     }
-    det = 1.0 / det;
+    const double invDet = 1.0 / det;
 
-    I[0][0] = (M[1][1] * M[2][2] - M[2][1] * M[1][2]) * det;
-    I[0][1] = (M[0][2] * M[2][1] - M[0][1] * M[2][2]) * det;
-    I[0][2] = (M[0][1] * M[1][2] - M[0][2] * M[1][1]) * det;
-    I[1][0] = (M[1][2] * M[2][0] - M[1][0] * M[2][2]) * det;
-    I[1][1] = (M[0][0] * M[2][2] - M[0][2] * M[2][0]) * det;
-    I[1][2] = (M[1][0] * M[0][2] - M[0][0] * M[1][2]) * det;
-    I[2][0] = (M[1][0] * M[2][1] - M[2][0] * M[1][1]) * det;
-    I[2][1] = (M[2][0] * M[0][1] - M[0][0] * M[2][1]) * det;
-    I[2][2] = (M[0][0] * M[1][1] - M[1][0] * M[0][1]) * det;
+    avifMat3 out;
+    out.m[0][0] = (M->m[1][1] * M->m[2][2] - M->m[2][1] * M->m[1][2]) * invDet;
+    out.m[0][1] = (M->m[0][2] * M->m[2][1] - M->m[0][1] * M->m[2][2]) * invDet;
+    out.m[0][2] = (M->m[0][1] * M->m[1][2] - M->m[0][2] * M->m[1][1]) * invDet;
+    out.m[1][0] = (M->m[1][2] * M->m[2][0] - M->m[1][0] * M->m[2][2]) * invDet;
+    out.m[1][1] = (M->m[0][0] * M->m[2][2] - M->m[0][2] * M->m[2][0]) * invDet;
+    out.m[1][2] = (M->m[1][0] * M->m[0][2] - M->m[0][0] * M->m[1][2]) * invDet;
+    out.m[2][0] = (M->m[1][0] * M->m[2][1] - M->m[2][0] * M->m[1][1]) * invDet;
+    out.m[2][1] = (M->m[2][0] * M->m[0][1] - M->m[0][0] * M->m[2][1]) * invDet;
+    out.m[2][2] = (M->m[0][0] * M->m[1][1] - M->m[1][0] * M->m[0][1]) * invDet;
 
+    AVIF_CHECK(avifMatIsFinite(&out));
+    *I = out;
     return AVIF_TRUE;
 }
 
-// Computes C = A*B
-static void avifMatMul(double A[3][3], double B[3][3], double C[3][3])
+// Computes C = A*B. Safe when C aliases A or B.
+static void avifMatMul(const avifMat3 * A, const avifMat3 * B, avifMat3 * C)
 {
-    C[0][0] = A[0][0] * B[0][0] + A[0][1] * B[1][0] + A[0][2] * B[2][0];
-    C[0][1] = A[0][0] * B[0][1] + A[0][1] * B[1][1] + A[0][2] * B[2][1];
-    C[0][2] = A[0][0] * B[0][2] + A[0][1] * B[1][2] + A[0][2] * B[2][2];
-    C[1][0] = A[1][0] * B[0][0] + A[1][1] * B[1][0] + A[1][2] * B[2][0];
-    C[1][1] = A[1][0] * B[0][1] + A[1][1] * B[1][1] + A[1][2] * B[2][1];
-    C[1][2] = A[1][0] * B[0][2] + A[1][1] * B[1][2] + A[1][2] * B[2][2];
-    C[2][0] = A[2][0] * B[0][0] + A[2][1] * B[1][0] + A[2][2] * B[2][0];
-    C[2][1] = A[2][0] * B[0][1] + A[2][1] * B[1][1] + A[2][2] * B[2][1];
-    C[2][2] = A[2][0] * B[0][2] + A[2][1] * B[1][2] + A[2][2] * B[2][2];
+    avifMat3 out;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            out.m[i][j] = A->m[i][0] * B->m[0][j] + A->m[i][1] * B->m[1][j] + A->m[i][2] * B->m[2][j];
+        }
+    }
+    *C = out;
 }
 
 // Set M to have values of d on the leading diagonal, and zero elsewhere.
-static void avifMatDiag(const double d[3], double M[3][3])
+static void avifMatDiag(const double d[3], avifMat3 * M)
 {
-    M[0][0] = d[0];
-    M[0][1] = 0;
-    M[0][2] = 0;
-    M[1][0] = 0;
-    M[1][1] = d[1];
-    M[1][2] = 0;
-    M[2][0] = 0;
-    M[2][1] = 0;
-    M[2][2] = d[2];
+    memset(M, 0, sizeof(*M));
+    M->m[0][0] = d[0];
+    M->m[1][1] = d[1];
+    M->m[2][2] = d[2];
 }
 
-// Computes y = M.x
-static void avifVecMul(double M[3][3], const double x[3], double y[3])
+// Computes y = M.x. Safe when y aliases x.
+static void avifVecMul(const avifMat3 * M, const double x[3], double y[3])
 {
-    y[0] = M[0][0] * x[0] + M[0][1] * x[1] + M[0][2] * x[2];
-    y[1] = M[1][0] * x[0] + M[1][1] * x[1] + M[1][2] * x[2];
-    y[2] = M[2][0] * x[0] + M[2][1] * x[1] + M[2][2] * x[2];
+    const double y0 = M->m[0][0] * x[0] + M->m[0][1] * x[1] + M->m[0][2] * x[2];
+    const double y1 = M->m[1][0] * x[0] + M->m[1][1] * x[1] + M->m[1][2] * x[2];
+    const double y2 = M->m[2][0] * x[0] + M->m[2][1] * x[1] + M->m[2][2] * x[2];
+    y[0] = y0;
+    y[1] = y1;
+    y[2] = y2;
 }
 
 // Bradford chromatic adaptation matrix
 // from https://www.researchgate.net/publication/253799640_A_uniform_colour_space_based_upon_CIECAM97s
-static double avifBradford[3][3] = {
+static const avifMat3 avifBradford = { {
     { 0.8951, 0.2664, -0.1614 },
     { -0.7502, 1.7135, 0.0367 },
     { 0.0389, -0.0685, 1.0296 },
-};
+} };
 
 // LMS values for D50 whitepoint
 static const double avifLmsD50[3] = { 0.996284, 1.02043, 0.818644 };
 
 avifBool avifColorPrimariesComputeRGBToXYZD50Matrix(avifColorPrimaries colorPrimaries, double coeffs[3][3])
 {
+    if (coeffs == NULL) {
+        return AVIF_FALSE;
+    }
+
     float primaries[8];
     avifColorPrimariesGetValues(colorPrimaries, primaries);
 
     double whitePointXYZ[3];
     AVIF_CHECK(avifXyToXYZ(&primaries[6], whitePointXYZ));
 
-    double rgbPrimaries[3][3] = {
+    const avifMat3 rgbPrimaries = { {
         { primaries[0], primaries[2], primaries[4] },
         { primaries[1], primaries[3], primaries[5] },
-        { 1.0 - primaries[0] - primaries[1], 1.0 - primaries[2] - primaries[3], 1.0 - primaries[4] - primaries[5] }
-    };
+        { 1.0 - primaries[0] - primaries[1], 1.0 - primaries[2] - primaries[3], 1.0 - primaries[4] - primaries[5] },
+    } };
 
-    double rgbPrimariesInv[3][3];
-    AVIF_CHECK(avifMatInv(rgbPrimaries, rgbPrimariesInv));
+    avifMat3 rgbPrimariesInv;
+    AVIF_CHECK(avifMatInv(&rgbPrimaries, &rgbPrimariesInv));
 
     double rgbCoefficients[3];
-    avifVecMul(rgbPrimariesInv, whitePointXYZ, rgbCoefficients);
+    avifVecMul(&rgbPrimariesInv, whitePointXYZ, rgbCoefficients);
 
-    double rgbCoefficientsMat[3][3];
-    avifMatDiag(rgbCoefficients, rgbCoefficientsMat);
+    avifMat3 rgbCoefficientsMat;
+    avifMatDiag(rgbCoefficients, &rgbCoefficientsMat);
 
-    double rgbXYZ[3][3];
-    avifMatMul(rgbPrimaries, rgbCoefficientsMat, rgbXYZ);
+    avifMat3 rgbXYZ;
+    avifMatMul(&rgbPrimaries, &rgbCoefficientsMat, &rgbXYZ);
 
     // ICC stores primaries XYZ under PCS.
     // Adapt using linear bradford transform
     // from https://onlinelibrary.wiley.com/doi/pdf/10.1002/9781119021780.app3
     double lms[3];
-    avifVecMul(avifBradford, whitePointXYZ, lms);
+    avifVecMul(&avifBradford, whitePointXYZ, lms);
     for (int i = 0; i < 3; ++i) {
-        if (fabs(lms[i]) < epsilon) {
+        if (!isfinite(lms[i]) || !(fabs(lms[i]) >= epsilon)) {
             return AVIF_FALSE;
         }
         lms[i] = avifLmsD50[i] / lms[i];
     }
 
-    double adaptation[3][3];
-    avifMatDiag(lms, adaptation);
+    avifMat3 adaptation;
+    avifMatDiag(lms, &adaptation);
 
-    double tmp[3][3];
-    avifMatMul(adaptation, avifBradford, tmp);
+    avifMat3 tmp;
+    avifMatMul(&adaptation, &avifBradford, &tmp);
 
-    double bradfordInv[3][3];
-    if (!avifMatInv(avifBradford, bradfordInv)) {
+    avifMat3 bradfordInv;
+    if (!avifMatInv(&avifBradford, &bradfordInv)) {
         return AVIF_FALSE;
     }
-    avifMatMul(bradfordInv, tmp, adaptation);
+    avifMatMul(&bradfordInv, &tmp, &adaptation);
 
-    avifMatMul(adaptation, rgbXYZ, coeffs);
+    avifMat3 result;
+    avifMatMul(&adaptation, &rgbXYZ, &result);
+    AVIF_CHECK(avifMatIsFinite(&result));
 
+    memcpy(coeffs, result.m, sizeof(result.m));
     return AVIF_TRUE;
 }
 
 avifBool avifColorPrimariesComputeXYZD50ToRGBMatrix(avifColorPrimaries colorPrimaries, double coeffs[3][3])
 {
-    double rgbToXyz[3][3];
-    AVIF_CHECK(avifColorPrimariesComputeRGBToXYZD50Matrix(colorPrimaries, rgbToXyz));
-    AVIF_CHECK(avifMatInv(rgbToXyz, coeffs));
+    if (coeffs == NULL) {
+        return AVIF_FALSE;
+    }
+    avifMat3 rgbToXyz;
+    AVIF_CHECK(avifColorPrimariesComputeRGBToXYZD50Matrix(colorPrimaries, rgbToXyz.m));
+    avifMat3 inv;
+    AVIF_CHECK(avifMatInv(&rgbToXyz, &inv));
+    memcpy(coeffs, inv.m, sizeof(inv.m));
     return AVIF_TRUE;
 }
 
@@ -158,16 +191,37 @@ avifBool avifColorPrimariesComputeRGBToRGBMatrix(avifColorPrimaries srcColorPrim
                                                  avifColorPrimaries dstColorPrimaries,
                                                  double coeffs[3][3])
 {
+    if (coeffs == NULL) {
+        return AVIF_FALSE;
+    }
     // Note: no special casing for srcColorPrimaries == dstColorPrimaries to allow
     // testing that the computation actually produces the identity matrix.
-    double srcRGBToXYZ[3][3];
-    AVIF_CHECK(avifColorPrimariesComputeRGBToXYZD50Matrix(srcColorPrimaries, srcRGBToXYZ));
-    double xyzToDstRGB[3][3];
-    AVIF_CHECK(avifColorPrimariesComputeXYZD50ToRGBMatrix(dstColorPrimaries, xyzToDstRGB));
+    avifMat3 srcRGBToXYZ;
+    AVIF_CHECK(avifColorPrimariesComputeRGBToXYZD50Matrix(srcColorPrimaries, srcRGBToXYZ.m));
+    avifMat3 xyzToDstRGB;
+    AVIF_CHECK(avifColorPrimariesComputeXYZD50ToRGBMatrix(dstColorPrimaries, xyzToDstRGB.m));
     // coeffs = xyzToDstRGB * srcRGBToXYZ
     // i.e. srcRGB -> XYZ -> dstRGB
-    avifMatMul(xyzToDstRGB, srcRGBToXYZ, coeffs);
+    avifMat3 result;
+    avifMatMul(&xyzToDstRGB, &srcRGBToXYZ, &result);
+    AVIF_CHECK(avifMatIsFinite(&result));
+    memcpy(coeffs, result.m, sizeof(result.m));
     return AVIF_TRUE;
+}
+
+// Clamps finite out-of-range doubles to [-FLT_MAX, FLT_MAX] before narrowing to float
+// (C11 6.3.1.5) while preserving NaN/Inf so callers can detect degenerate inputs.
+static float avifDoubleToFloatSafe(double v)
+{
+    if (isfinite(v)) {
+        if (v > (double)FLT_MAX) {
+            return FLT_MAX;
+        }
+        if (v < -(double)FLT_MAX) {
+            return -FLT_MAX;
+        }
+    }
+    return (float)v;
 }
 
 // Converts a linear RGBA pixel to a different color space. This function actually works for gamma encoded
@@ -177,10 +231,13 @@ avifBool avifColorPrimariesComputeRGBToRGBMatrix(avifColorPrimaries srcColorPrim
 // clamping as necessary.
 void avifLinearRGBConvertColorSpace(float rgb[4], double coeffs[3][3])
 {
-    const double rgbDouble[3] = { rgb[0], rgb[1], rgb[2] };
-    double converted[3];
-    avifVecMul(coeffs, rgbDouble, converted);
-    rgb[0] = (float)converted[0];
-    rgb[1] = (float)converted[1];
-    rgb[2] = (float)converted[2];
+    if (rgb == NULL || coeffs == NULL) {
+        return;
+    }
+    const double r = rgb[0];
+    const double g = rgb[1];
+    const double b = rgb[2];
+    rgb[0] = avifDoubleToFloatSafe(coeffs[0][0] * r + coeffs[0][1] * g + coeffs[0][2] * b);
+    rgb[1] = avifDoubleToFloatSafe(coeffs[1][0] * r + coeffs[1][1] * g + coeffs[1][2] * b);
+    rgb[2] = avifDoubleToFloatSafe(coeffs[2][0] * r + coeffs[2][1] * g + coeffs[2][2] * b);
 }
