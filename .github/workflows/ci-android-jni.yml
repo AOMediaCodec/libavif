@@ -1,0 +1,54 @@
+name: CI Android JNI
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-jni:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+
+    name: build-android-jni
+
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download and Setup the Android NDK
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        id: setup-ndk
+        with:
+          # r25c is the same as 25.2.9519653.
+          ndk-version: r25c
+          add-to-path: false
+      - uses: ./.github/actions/setup-linux
+        with:
+          codec-dav1d: "LOCAL"
+      - name: Setup JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          cache: "gradle"
+          cache-jdk: false
+          distribution: "temurin"
+          java-version: 17
+      - name: Install CMake in the Android SDK
+        # Use the runner's preinstalled Android SDK instead of re-downloading
+        # cmdline-tools and platform-tools via setup-android.
+        run: |
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "${SDKMANAGER}" --licenses >/dev/null
+          if [[ ! -d "${ANDROID_HOME}/cmake/3.22.1" ]]; then
+            "${SDKMANAGER}" "cmake;3.22.1"
+          fi
+      - name: Build the libavif JNI Wrapper
+        working-directory: android_jni
+        run: |
+          ./gradlew --no-daemon assembleRelease \
+          -Pandroid.extraCMakeFlags="-DAVIF_ENABLE_WERROR=ON"
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}

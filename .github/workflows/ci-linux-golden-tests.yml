@@ -1,0 +1,78 @@
+# Workflow that builds libabvif with aom and libyuv, also builds MP4box,
+# and runs tests with "golden" in their name. Test results are saved as artifacts
+# which can be downloaded from GitHub'S UI or with 'gh run download'.
+
+name: CI Linux Golden Tests
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-static-local-run-golden-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runs-on: ubuntu-latest
+            compiler: gcc
+            gcc: 14
+
+    name: build-static-local-run-golden-tests (ubuntu)
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+        id: setup
+        with:
+          cache-ext: true
+          codec-aom: "LOCAL"
+          gcc-version: ${{ matrix.gcc }}
+          libjpeg-turbo: "SYSTEM"
+          libxml2: "LOCAL"
+          libyuv: "LOCAL"
+          zlibpng: "SYSTEM"
+      - name: Build mp4box
+        if: steps.setup.outputs.ext-cache-hit != 'true'
+        working-directory: ./ext
+        run: bash -e mp4box.sh
+
+      - name: Prepare libavif (cmake)
+        run: >
+          cmake -G Ninja -S . -B build
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          -DAVIF_CODEC_AOM=LOCAL -DAVIF_LIBYUV=LOCAL
+          -DAVIF_BUILD_EXAMPLES=ON -DAVIF_BUILD_APPS=ON
+          -DAVIF_LIBXML2=LOCAL
+          -DAVIF_BUILD_TESTS=ON -DAVIF_ENABLE_GOLDEN_TESTS=ON
+          -DAVIF_GTEST=OFF -DAVIF_ENABLE_WERROR=ON
+          -DGOLDEN_TESTS_OUTPUT_DIR=${{ runner.temp }}/golden_tests
+      - name: Build libavif
+        run: cmake --build build --config Release --parallel
+      - name: Run AVIF golden tests
+        working-directory: ./build
+        # Runs test that have "golden" in their name.
+        run: ctest -j $(getconf _NPROCESSORS_ONLN) --output-on-failure -R golden
+
+      # See https://docs.github.com/en/actions/using-workflows/storing-workflow-data-as-artifacts
+      - name: Archive golden tests output for debugging
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: golden-tests-output
+          path: ${{ runner.temp }}/golden_tests/**/*
+
+      # Print instructions to help fix the tests.
+      - name: How to fix failing tests
+        if: failure()
+        run: >
+          echo "If the tests fail, download the test results from the Artifacts list at https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }} or with:
+            gh run download --dir /tmp/golden-tests-output-${{ github.run_id }} --repo ${{ github.repository }} --name golden-tests-output ${{ github.run_id }}
+          Update all files with:
+            cp /tmp/golden-tests-output-${{ github.run_id }}/*/*.xml ~/git/libavif/tests/data/goldens
+          Or look at detailed instructions in the README.txt file in the test ouputs."

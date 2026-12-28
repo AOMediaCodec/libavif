@@ -1,0 +1,100 @@
+name: CI Windows Static Local
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-static-local:
+    runs-on: windows-latest
+    strategy:
+      fail-fast: ${{ github.ref != 'refs/heads/main' }}
+      matrix:
+        generator: ["-G Ninja", ""]
+
+    name: build-static-local (windows, cmake ${{ matrix.generator }})
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-windows
+        id: setup
+        with:
+          codec-aom: "LOCAL"
+          codec-dav1d: "LOCAL"
+          codec-rav1e: "LOCAL"
+          codec-svt: "LOCAL"
+          extra-cache-key: ${{ matrix.generator || 'msbuild' }}
+          libjpeg-turbo: "LOCAL"
+          libxml2: "LOCAL"
+          libyuv: "LOCAL"
+          zlibpng: "LOCAL"
+
+      - name: Prepare libavif (cmake)
+        run: >
+          cmake "${{ matrix.generator }}" -S . -B build
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          -DAVIF_CODEC_AOM=LOCAL -DAVIF_CODEC_DAV1D=LOCAL
+          -DAVIF_CODEC_RAV1E=LOCAL -DAVIF_CODEC_SVT=LOCAL
+          -DAVIF_CODEC_LIBGAV1=LOCAL -DAVIF_OPTIMIZE_RAV1E_FOR_SIZE=ON
+          -DAVIF_JPEG=LOCAL -DAVIF_LIBSHARPYUV=LOCAL -DAVIF_LIBXML2=LOCAL
+          -DAVIF_LIBYUV=LOCAL -DAVIF_ZLIBPNG=LOCAL
+          -DAVIF_BUILD_EXAMPLES=ON -DAVIF_BUILD_APPS=ON
+          -DAVIF_BUILD_TESTS=${{ (matrix.generator == '-G Ninja' && 'ON') || 'OFF' }}
+          -DAVIF_GTEST=${{ (matrix.generator == '-G Ninja' && 'LOCAL') || 'OFF' }}
+          -DAVIF_ENABLE_EXPERIMENTAL_MINI=ON
+          -DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON
+          -DAVIF_ENABLE_WERROR=ON
+          -DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl
+      - name: Build libavif
+        env:
+          CL: ${{ (matrix.generator == '' && '/MP') || '' }}
+        run: cmake --build build --config Release --parallel
+      - name: Run AVIF Tests
+        if: ${{ matrix.generator == '-G Ninja' }}
+        working-directory: ./build
+        run: ctest -C Release -j $Env:NUMBER_OF_PROCESSORS --output-on-failure
+      - name: Set the config folder for Ninja
+        if: ${{ matrix.generator == '-G Ninja' }}
+        run:
+          echo "CONFIG_DIR=" >> $env:GITHUB_ENV
+      - name: Set the config folder for multi-config MSVC
+        if: ${{ matrix.generator != '-G Ninja' }}
+        run:
+          echo "CONFIG_DIR=Release\" >> $env:GITHUB_ENV
+      - name: Check static link bundling
+        run: >
+          cl .\apps\avifenc.c .\apps\shared\*.c .\third_party\iccjpeg\iccjpeg.c /nologo
+          /DWIN32 /D_WINDOWS /MD /O2 /Ob2
+          -I.\apps\shared -I.\include -I.\third_party\iccjpeg
+          -external:W0
+          -external:I.\build\_deps\libpng-src
+          -external:I.\build\_deps\libpng-build
+          -external:I.\build\libjpeg\src\libjpeg\src
+          -external:I.\build\libjpeg\src\libjpeg-build
+          -external:I.\build\_deps\zlib-src
+          -external:I.\build\_deps\zlib-build
+          /link
+          build\libjpeg\src\libjpeg-build\${env:CONFIG_DIR}jpeg-static.lib
+          build\_deps\libpng-build\${env:CONFIG_DIR}libpng16_static.lib
+          build\_deps\zlib-build\${env:CONFIG_DIR}zs.lib
+          build\${env:CONFIG_DIR}avif.lib
+          ws2_32.lib ntdll.lib userenv.lib bcrypt.lib advapi32.lib synchronization.lib
+          /out:avifenc.exe
+
+          mt.exe -manifest apps\utf8.manifest -outputresource:avifenc.exe;1
+
+          .\avifenc.exe --help
+      - name: Verify longPathAware
+        run: >
+          New-Item -ItemType "Directory" -Name "verylongpath 000000010 000000020 000000030 000000040
+          000000050\000000060 000000070 000000080 000000090 000000100\000000110 000000120 000000130
+          000000140 000000150\000000160 000000170 000000180 000000190\000000200 000000210 000000220"
+          
+          & ".\build\${env:CONFIG_DIR}avifenc.exe" tests\data\abc.png ".\verylongpath 000000010 000000020 000000030 000000040
+          000000050\000000060 000000070 000000080 000000090 000000100\000000110 000000120 000000130
+          000000140 000000150\000000160 000000170 000000180 000000190\000000200 000000210
+          000000220\000000230 000000240 000000250 000000260.avif"

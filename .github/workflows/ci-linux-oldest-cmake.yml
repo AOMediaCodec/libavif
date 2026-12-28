@@ -1,0 +1,53 @@
+# This is a copy of ci-unix-shared-local.yml for Linux only and using the oldest supported CMake
+
+name: CI Linux Oldest CMake
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-shared-local-oldest-cmake:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+
+    name: build-shared-local-oldest-cmake (ubuntu)
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+        with:
+          codec-aom: "LOCAL"
+          codec-dav1d: "LOCAL"
+          codec-rav1e: "LOCAL"
+          codec-svt: "LOCAL"
+          libjpeg-turbo: "LOCAL"
+          libxml2: "LOCAL"
+          libyuv: "LOCAL"
+          oldest-cmake: true
+          # Keep LocalRav1e.cmake's FetchContent + Corrosion path tested in CI.
+          prebuild-rav1e: "false"
+          zlibpng: "LOCAL"
+
+      - name: Prepare libavif (cmake)
+        run: >
+          cmake -G Ninja -S . -B build
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          -DAVIF_CODEC_AOM=LOCAL -DAVIF_CODEC_DAV1D=LOCAL
+          -DAVIF_CODEC_LIBGAV1=LOCAL -DAVIF_CODEC_RAV1E=LOCAL
+          -DAVIF_CODEC_SVT=LOCAL
+          -DAVIF_JPEG=LOCAL -DAVIF_LIBSHARPYUV=LOCAL
+          -DAVIF_LIBXML2=LOCAL -DAVIF_LIBYUV=LOCAL
+          -DAVIF_ZLIBPNG=LOCAL
+          -DAVIF_BUILD_EXAMPLES=ON -DAVIF_BUILD_APPS=ON
+          -DAVIF_BUILD_TESTS=ON -DAVIF_GTEST=LOCAL
+          -DAVIF_ENABLE_EXPERIMENTAL_MINI=ON
+          -DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON
+          -DAVIF_ENABLE_WERROR=ON
+      - name: Build libavif
+        run: cmake --build build --config Release --parallel

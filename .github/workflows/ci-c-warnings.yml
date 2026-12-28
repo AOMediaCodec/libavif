@@ -1,0 +1,117 @@
+name: CI C conformance
+on:
+  workflow_call:
+    inputs:
+      os:
+        description: "Runner OS (ubuntu-latest or windows-latest)"
+        required: false
+        type: string
+        default: "ubuntu-latest"
+  workflow_dispatch:
+    inputs:
+      os:
+        description: "Runner OS"
+        required: false
+        type: choice
+        options:
+          - ubuntu-latest
+          - windows-latest
+        default: "ubuntu-latest"
+
+permissions:
+  contents: read
+
+jobs:
+  build-c-warnings:
+    strategy:
+      fail-fast: ${{ github.ref != 'refs/heads/main' }}
+      # Generate the configurations:
+      # case 0: nodiscard, case 1: use stdbool, case 2: use enums
+      matrix:
+        case: [0, 1, 2]
+
+    runs-on: ${{ inputs.os }}
+
+    name: build-c-warnings (${{ inputs.os }}, case ${{ matrix.case }})
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+        if: runner.os == 'Linux'
+        with:
+          argparse: "SYSTEM"
+          codec-aom: "SYSTEM"
+          codec-dav1d: "SYSTEM"
+          codec-libgav1: "SYSTEM"
+          codec-rav1e: "SYSTEM"
+          codec-svt: "SYSTEM"
+          extra-cache-key: ${{ matrix.case }}
+          gtest: "SYSTEM"
+          libjpeg-turbo: "SYSTEM"
+          libsharpyuv: "SYSTEM"
+          libxml2: "SYSTEM"
+          libyuv: "SYSTEM"
+          zlibpng: "SYSTEM"
+      - uses: ./.github/actions/setup-windows
+        id: windows_setup
+        if: runner.os == 'Windows'
+        with:
+          argparse: "SYSTEM"
+          codec-aom: "SYSTEM"
+          codec-dav1d: "SYSTEM"
+          codec-rav1e: "SYSTEM"
+          codec-svt: "SYSTEM"
+          extra-cache-key: ${{ matrix.case }}
+          libjpeg-turbo: "SYSTEM"
+          libxml2: "SYSTEM"
+          libyuv: "SYSTEM"
+          zlibpng: "SYSTEM"
+
+      - name: Set clang as compiler on Linux
+        if: runner.os == 'Linux'
+        run: |
+          echo "AVIF_CMAKE_C_COMPILER=-DCMAKE_C_COMPILER=clang" >> $GITHUB_ENV
+          echo "AVIF_CMAKE_CXX_COMPILER=-DCMAKE_CXX_COMPILER=clang++" >> $GITHUB_ENV
+      - name: Leave compiler as MSVC on Windows
+        if: runner.os == 'Windows'
+        run: |
+          echo "AVIF_CMAKE_C_COMPILER=" >> $env:GITHUB_ENV
+          echo "AVIF_CMAKE_CXX_COMPILER=" >> $env:GITHUB_ENV
+
+      - name: Enable nodiscard
+        if: ${{ matrix.case == 0}}
+        run: echo "CMAKE_AVIF_FLAGS=\"-DAVIF_ENABLE_NODISCARD=ON\""  >> $GITHUB_ENV
+      - name: Use stdbool for AVIF_TRUE/AVIF_FALSE
+        if: ${{ matrix.case == 1}}
+        run: |
+          sed -i 's/#include <stdint.h>/#include <stdint.h>\n#include <stdbool.h>/' include/avif/avif.h
+          sed -i 's/typedef int avifBool;/typedef bool avifBool;/' include/avif/avif.h
+          sed -i 's/#define AVIF_TRUE 1/#define AVIF_TRUE true/' include/avif/avif.h
+          sed -i 's/#define AVIF_FALSE 0/#define AVIF_FALSE false/' include/avif/avif.h
+      - name: Use enums for AVIF_TRUE/AVIF_FALSE
+        if: ${{ matrix.case == 2}}
+        run: |
+          sed -i 's/#define AVIF_TRUE 1/enum avifTrueFalse_{ AVIF_TRUE = 1,/' include/avif/avif.h
+          sed -i 's/#define AVIF_FALSE 0/AVIF_FALSE = 0};/' include/avif/avif.h
+
+      - name: Prepare libavif (cmake)
+        run: >
+          cmake ${{ steps.windows_setup.outputs.vcpkg-cmake-config }} -G Ninja -S . -B build
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          -DAVIF_ARGPARSE=SYSTEM
+          -DAVIF_CODEC_AOM=SYSTEM -DAVIF_CODEC_DAV1D=SYSTEM
+          -DAVIF_CODEC_LIBGAV1=${{ runner.os == 'Linux' && 'SYSTEM' || 'OFF' }}
+          -DAVIF_CODEC_RAV1E=SYSTEM -DAVIF_CODEC_SVT=SYSTEM
+          -DAVIF_LIBSHARPYUV=${{ runner.os == 'Linux' && 'SYSTEM' || 'OFF' }}
+          -DAVIF_LIBXML2=SYSTEM
+          -DAVIF_BUILD_EXAMPLES=ON -DAVIF_BUILD_APPS=ON
+          -DAVIF_BUILD_TESTS=ON -DAVIF_GTEST=${{ runner.os == 'Linux' && 'SYSTEM' || 'LOCAL' }}
+          -DAVIF_BUILD_GDK_PIXBUF=ON -DCMAKE_INSTALL_PREFIX=./build/install
+          -DAVIF_ENABLE_EXPERIMENTAL_MINI=ON
+          -DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON
+          -DAVIF_ENABLE_WERROR=ON ${{ env.AVIF_CMAKE_C_COMPILER}} ${{ env.AVIF_CMAKE_CXX_COMPILER }}
+          ${{ env.CMAKE_AVIF_FLAGS }}
+      - name: Build libavif
+        run: cmake --build build --config Release --parallel

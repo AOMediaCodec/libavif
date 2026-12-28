@@ -1,0 +1,55 @@
+name: CI Android Emulator Tests
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-android-jni-and-run-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+
+    name: build-android-jni-and-run-tests
+
+    steps:
+      - name: Checkout the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # This is needed for faster emulators. See:
+      # https://github.com/ReactiveCircus/android-emulator-runner?tab=readme-ov-file#running-hardware-accelerated-emulators-on-linux-runners
+      - name: Enable KVM group perms
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Download and Setup the Android NDK
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        id: setup-ndk
+        with:
+          # r25c is the same as 25.2.9519653.
+          ndk-version: r25c
+          add-to-path: false
+      - uses: ./.github/actions/setup-linux
+        with:
+          codec-dav1d: "LOCAL"
+          libyuv: "LOCAL"
+      - name: Setup JDK
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          cache: "gradle"
+          cache-jdk: false
+          distribution: "temurin"
+          java-version: "17"
+      - name: Run Instrumented Tests on the Emulator
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        with:
+          working-directory: android_jni
+          api-level: 31
+          force-avd-creation: false
+          ndk: 25.2.9519653
+          arch: x86_64
+          script: ./gradlew cAT -Pandroid.injected.build.abi=x86_64

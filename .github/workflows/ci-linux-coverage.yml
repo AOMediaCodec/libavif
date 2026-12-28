@@ -1,0 +1,61 @@
+# Workflow that builds libabvif with aom and dav1d, runs tests and generates coverage report.
+
+name: CI Linux Code Coverage
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-shared-local-run-code-coverage:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+
+    name: build-shared-local-run-code-coverage (ubuntu)
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-linux
+        id: setup
+        with:
+          codec-aom: "LOCAL"
+          codec-dav1d: "LOCAL"
+          libjpeg-turbo: "SYSTEM"
+          libxml2: "LOCAL"
+          zlibpng: "SYSTEM"
+
+      - name: Install LLVM
+        run:  sudo apt install -y llvm
+
+      - name: Prepare libavif (cmake)
+        run: >
+          cmake -G Ninja -S . -B build
+          -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+          -DAVIF_CODEC_AOM=LOCAL -DAVIF_CODEC_DAV1D=LOCAL
+          -DAVIF_LIBSHARPYUV=LOCAL -DAVIF_LIBXML2=LOCAL
+          -DAVIF_LIBYUV=OFF
+          -DAVIF_BUILD_EXAMPLES=ON -DAVIF_BUILD_APPS=ON
+          -DAVIF_BUILD_TESTS=ON -DAVIF_GTEST=LOCAL
+          -DAVIF_ENABLE_EXPERIMENTAL_YCGCO_R=ON
+          -DAVIF_ENABLE_EXPERIMENTAL_MINI=ON
+          -DAVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI=ON
+          -DAVIF_ENABLE_WERROR=ON -DAVIF_ENABLE_COVERAGE=ON
+          -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+      - name: Build libavif
+        run: cmake --build build --config Release --parallel
+      - name: Run AVIF coverage
+        run: cmake --build build --config Release --target avif_coverage --parallel
+
+      # See https://docs.github.com/en/actions/using-workflows/storing-workflow-data-as-artifacts
+      - name: Archive coverage output
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: coverage-output
+          path:  |
+            ./build/tests/coverage/*
+            ./build/tests/coverage/**/*
