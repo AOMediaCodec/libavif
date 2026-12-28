@@ -1199,8 +1199,11 @@ static void avifDecoderDataClearTiles(avifDecoderData * data)
     }
     data->tiles.count = 0;
     for (int c = 0; c < AVIF_ITEM_CATEGORY_COUNT; ++c) {
-        data->tileInfos[c].tileCount = 0;
-        data->tileInfos[c].decodedTileCount = 0;
+        // Reset every field, not just the counts: firstTileIndex and grid are
+        // only (re)computed near the end of avifDecoderReset(), so leaving
+        // stale values behind would let a failed reset expose tileInfos that
+        // point outside the (now empty) tiles array.
+        memset(&data->tileInfos[c], 0, sizeof(data->tileInfos[c]));
     }
     if (data->codec) {
         avifCodecDestroy(data->codec);
@@ -6205,7 +6208,7 @@ static avifResult avifReadCodecConfigProperty(avifImage * image, const avifPrope
     return AVIF_RESULT_OK;
 }
 
-avifResult avifDecoderReset(avifDecoder * decoder)
+static avifResult avifDecoderResetInternal(avifDecoder * decoder)
 {
     avifDiagnosticsClearError(&decoder->diag);
 
@@ -6215,9 +6218,6 @@ avifResult avifDecoderReset(avifDecoder * decoder)
         return AVIF_RESULT_OK;
     }
 
-    for (int c = 0; c < AVIF_ITEM_CATEGORY_COUNT; ++c) {
-        memset(&data->tileInfos[c].grid, 0, sizeof(data->tileInfos[c].grid));
-    }
     avifDecoderDataClearTiles(data);
     data->sampleTransformNumInputImageItems = 0;
     avifArrayDestroy(&data->meta->sampleTransformExpression);
@@ -6624,8 +6624,18 @@ avifResult avifDecoderReset(avifDecoder * decoder)
             AVIF_ASSERT_OR_RETURN(c != AVIF_ITEM_SAMPLE_TRANSFORM); // See sampleTransformItem.
 
             if (avifIsAlpha((avifItemCategory)c) && !mainItems[c]->width && !mainItems[c]->height) {
+                if (decoder->strictFlags & AVIF_STRICT_ALPHA_ISPE_REQUIRED) {
+                    // Reachable when strictFlags is tightened between
+                    // avifDecoderParse() and avifDecoderReset(), or when an
+                    // earlier reset failed before adopting the dimensions
+                    // below. Report it like avifDecoderParse() does instead
+                    // of asserting on a user-changeable setting.
+                    avifDiagnosticsPrintf(&decoder->diag,
+                                          "[Strict] Alpha auxiliary image item ID [%u] is missing a mandatory ispe property",
+                                          mainItems[c]->id);
+                    return AVIF_RESULT_BMFF_PARSE_FAILED;
+                }
                 // NON-STANDARD: Alpha subimage does not have an ispe property; adopt width/height from color item
-                AVIF_ASSERT_OR_RETURN(!(decoder->strictFlags & AVIF_STRICT_ALPHA_ISPE_REQUIRED));
                 mainItems[c]->width = mainItems[AVIF_ITEM_COLOR]->width;
                 mainItems[c]->height = mainItems[AVIF_ITEM_COLOR]->height;
             }
@@ -6828,6 +6838,34 @@ avifResult avifDecoderReset(avifDecoder * decoder)
         }
     }
     return AVIF_RESULT_OK;
+}
+
+avifResult avifDecoderReset(avifDecoder * decoder)
+{
+    const avifResult result = avifDecoderResetInternal(decoder);
+    if ((result != AVIF_RESULT_OK) && decoder->data) {
+        // avifDecoderResetInternal() has dozens of early returns (invalid
+        // properties, exceeded limits, missing items, waiting on IO, ...),
+        // many of them after some tiles were created but before
+        // tileInfos[].firstTileIndex was recomputed. Roll back to the clean
+        // "parsed, but nothing to decode" state instead of leaving partial
+        // tiles behind: otherwise a subsequent avifDecoderNextImage() call
+        // trips the tile layout assertion in debug builds, returns
+        // AVIF_RESULT_INTERNAL_ERROR in release builds, or -- when the stale
+        // firstTileIndex happens to match the partial tile count -- silently
+        // succeeds with an empty image and advances imageIndex.
+        // The parsed container (meta/tracks) is kept, so fixing the cause
+        // (e.g. raising a limit) and calling avifDecoderReset() again, or
+        // avifDecoderParse() for AVIF_RESULT_WAITING_ON_IO, still works.
+        avifDecoderData * data = decoder->data;
+        avifDecoderDataClearTiles(data);
+        data->sourceSampleTable = NULL;
+        data->sampleTransformNumInputImageItems = 0;
+        avifArrayDestroy(&data->meta->sampleTransformExpression);
+        data->meta->sampleTransformDepth = 0;
+        decoder->imageIndex = -1;
+    }
+    return result;
 }
 
 static avifResult avifDecoderPrepareTiles(avifDecoder * decoder, uint32_t nextImageIndex, const avifTileInfo * info)

@@ -369,6 +369,49 @@ TEST(AvifDecodeTest, AnimatedImageWithoutTracksShouldFail) {
   }
 }
 
+// A failed avifDecoderReset() must not leave partially created tiles behind.
+// Lowering imageCountLimit below the frame count makes Reset() fail after
+// the color tile was created but before tileInfos[].firstTileIndex was
+// recomputed; the next avifDecoderNextImage() call used to trip the tile
+// layout assertion (debug) / return AVIF_RESULT_INTERNAL_ERROR (release),
+// and with a single track it silently succeeded with an empty image.
+TEST(AvifDecodeTest, NextImageAfterFailedReset) {
+  if (!testutil::Av1DecoderAvailable()) {
+    GTEST_SKIP() << "AV1 Codec unavailable, skip test.";
+  }
+  for (const char* file_name :
+       {"colors-animated-8bpc.avif",
+        "colors-animated-8bpc-alpha-exif-xmp.avif"}) {
+    SCOPED_TRACE(file_name);
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    ASSERT_EQ(avifDecoderSetIOFile(
+                  decoder.get(), (std::string(data_path) + file_name).c_str()),
+              AVIF_RESULT_OK);
+    ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+    ASSERT_GT(decoder->imageCount, 1);
+    EXPECT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(decoder->imageIndex, 0);
+
+    decoder->imageCountLimit = 1;
+    EXPECT_NE(avifDecoderReset(decoder.get()), AVIF_RESULT_OK);
+    // Nothing is decodable until a reset succeeds again.
+    EXPECT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_NO_CONTENT);
+    EXPECT_EQ(decoder->imageIndex, -1);
+    EXPECT_EQ(avifDecoderDecodedRowCount(decoder.get()), 0u);
+    EXPECT_EQ(avifDecoderIsKeyframe(decoder.get(), 0), AVIF_FALSE);
+
+    // The parsed container is kept: restoring the limit and resetting again
+    // recovers a fully working decoder.
+    decoder->imageCountLimit = AVIF_DEFAULT_IMAGE_COUNT_LIMIT;
+    ASSERT_EQ(avifDecoderReset(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(decoder->imageIndex, 0);
+    EXPECT_GT(decoder->image->width, 0u);
+    EXPECT_GT(decoder->image->height, 0u);
+  }
+}
+
 }  // namespace
 }  // namespace avif
 
