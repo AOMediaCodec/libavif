@@ -74,6 +74,8 @@ The changes are relative to the previous release, unless the baseline is specifi
 * Switch avifgainmaputil from libargparse to p-ranav/argparse (configured via
   AVIF_ARGPARSE, ext/argparse.cmd, and cmake/Modules/LocalArgparse.cmake).
   Short flags with values now require a space (e.g. -q 50 instead of -q50).
+* avifenc: Fix a crash with --target-size when converting a JPEG with a gain
+  map, and keep the ICC profile, Exif and XMP metadata of the input image.
 
 ## [1.4.2] - 2026-05-26
 

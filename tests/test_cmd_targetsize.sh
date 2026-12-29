@@ -20,16 +20,19 @@ source $(dirname "$0")/cmd_test_common.sh || exit
 
 # Input file paths.
 INPUT_Y4M="${TESTDATA_DIR}/kodim03_yuv420_8bpc.y4m"
+INPUT_JPEG_GAINMAP="${TESTDATA_DIR}/seine_sdr_gainmap_srgb.jpg"
 # Output file names.
 ENCODED_FILE="avif_test_cmd_targetsize_encoded.avif"
 DECODED_SMALLEST_FILE="avif_test_cmd_targetsize_decoded_smallest.png"
 DECODED_BIGGEST_FILE="avif_test_cmd_targetsize_decoded_biggest.png"
+INFO_FILE="avif_test_cmd_targetsize_info.txt"
+INFO_FILE_2="avif_test_cmd_targetsize_info_2.txt"
 
 # Cleanup
 cleanup() {
   pushd ${TMP_DIR}
     rm -f -- "${ENCODED_FILE}" "${DECODED_SMALLEST_FILE}" \
-             "${DECODED_BIGGEST_FILE}"
+             "${DECODED_BIGGEST_FILE}" "${INFO_FILE}" "${INFO_FILE_2}"
   popd
 }
 trap cleanup EXIT
@@ -72,6 +75,13 @@ pushd ${TMP_DIR}
 
   [[ ${SMALLEST_FILE_SIZE} -lt ${DEFAULT_QUALITY_FILE_SIZE} ]] || exit 1
   [[ ${DEFAULT_QUALITY_FILE_SIZE} -lt ${BIGGEST_FILE_SIZE} ]] || exit 1
+
+  # Check that --target-size preserves the metadata and the gain map, if any.
+  "${AVIFENC}" -s 10 -y 420 "${INPUT_JPEG_GAINMAP}" -o "${ENCODED_FILE}"
+  "${AVIFDEC}" --info "${ENCODED_FILE}" > "${INFO_FILE}"
+  "${AVIFENC}" -s 10 -y 420 "${INPUT_JPEG_GAINMAP}" -o "${ENCODED_FILE}" --target-size 0
+  "${AVIFDEC}" --info "${ENCODED_FILE}" > "${INFO_FILE_2}"
+  diff "${INFO_FILE}" "${INFO_FILE_2}"
 
   # The remaining tests in this file use animations that may trigger segmentation faults
   # with libaom versions older than 3.6.0. Skip the tests if that is the case.
