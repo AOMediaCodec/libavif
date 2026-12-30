@@ -60,24 +60,6 @@ unsigned int avifLibYUVVersion(void)
 #pragma clang diagnostic pop
 #endif
 
-// libyuv is a C++ library and defines custom types (struct, enum, etc) in the libyuv namespace when the libyuv header files are
-// included by C++ code. When accessed from a C library like libavif, via a function pointer, this leads to signature mismatches
-// in the CFI sanitizers since libyuv itself, compiled as C++ code, has the types within the namespace and the C code has the
-// types without the namespace. The same thing happens with clang's undefined behavior sanitizer as well when invoked with
-// -fsanitize=function. So we suppress both of these sanitizers in functions that call libyuv functions via a pointer.
-// For a simpler example of this bug, please see: https://github.com/vigneshvg/cpp_c_potential_cfi_bug.
-// For more details on clang's CFI see: https://clang.llvm.org/docs/ControlFlowIntegrity.html.
-// For more details on clang's UBSan see: https://clang.llvm.org/docs/UndefinedBehaviorSanitizer.html
-#if defined(__clang__)
-#if __has_feature(kcfi)
-#define IGNORE_CFI_ICALL __attribute__((no_sanitize("cfi-icall", "kcfi", "function")))
-#else
-#define IGNORE_CFI_ICALL __attribute__((no_sanitize("cfi-icall", "function")))
-#endif
-#else
-#define IGNORE_CFI_ICALL
-#endif
-
 //--------------------------------------------------------------------------------------------------
 // libyuv API availability management
 
@@ -542,6 +524,183 @@ static avifBool nearestNeighborFilterAllowed(int chromaUpsampling)
     return chromaUpsampling != AVIF_CHROMA_UPSAMPLING_BILINEAR && chromaUpsampling != AVIF_CHROMA_UPSAMPLING_BEST_QUALITY;
 }
 
+// libyuv is compiled as C++ and declares struct YuvConstants and enum FilterMode in namespace libyuv, whereas this C file sees
+// them in the global namespace. Taking the address of libyuv *Matrix* functions directly in the lookup tables below causes
+// function-pointer signature mismatches under Clang's -fsanitize=cfi-icall, -fsanitize=kcfi (including static link-time errors),
+// and -fsanitize=function. Wrap each available libyuv function in a static C helper so indirect calls stay in C and calls into
+// libyuv are direct. Functions unavailable in older libyuv versions are already #defined to NULL above and skipped via #ifndef.
+#define AVIF_DEFINE_YUV400_TO_RGB_MATRIX_WRAPPER(F)                                                                 \
+    static int avif##F(const uint8_t * y, int sy, uint8_t * d, int sd, const struct YuvConstants * m, int w, int h) \
+    {                                                                                                               \
+        return F(y, sy, d, sd, m, w, h);                                                                            \
+    }
+#define AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(F, T)                                                                                                     \
+    static int avif##F(const T * y, int sy, const T * u, int su, const T * v, int sv, uint8_t * d, int sd, const struct YuvConstants * m, int w, int h) \
+    {                                                                                                                                                   \
+        return F(y, sy, u, su, v, sv, d, sd, m, w, h);                                                                                                  \
+    }
+#define AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(F, T)               \
+    static int avif##F(const T * y,                                \
+                       int sy,                                     \
+                       const T * u,                                \
+                       int su,                                     \
+                       const T * v,                                \
+                       int sv,                                     \
+                       const T * a,                                \
+                       int sa,                                     \
+                       uint8_t * d,                                \
+                       int sd,                                     \
+                       const struct YuvConstants * m,              \
+                       int w,                                      \
+                       int h,                                      \
+                       int att)                                    \
+    {                                                              \
+        return F(y, sy, u, su, v, sv, a, sa, d, sd, m, w, h, att); \
+    }
+#define AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(F, T) \
+    static int avif##F(const T * y,                        \
+                       int sy,                             \
+                       const T * u,                        \
+                       int su,                             \
+                       const T * v,                        \
+                       int sv,                             \
+                       uint8_t * d,                        \
+                       int sd,                             \
+                       const struct YuvConstants * m,      \
+                       int w,                              \
+                       int h,                              \
+                       enum FilterMode f)                  \
+    {                                                      \
+        return F(y, sy, u, su, v, sv, d, sd, m, w, h, f);  \
+    }
+#define AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(F, T)           \
+    static int avif##F(const T * y,                                   \
+                       int sy,                                        \
+                       const T * u,                                   \
+                       int su,                                        \
+                       const T * v,                                   \
+                       int sv,                                        \
+                       const T * a,                                   \
+                       int sa,                                        \
+                       uint8_t * d,                                   \
+                       int sd,                                        \
+                       const struct YuvConstants * m,                 \
+                       int w,                                         \
+                       int h,                                         \
+                       int att,                                       \
+                       enum FilterMode f)                             \
+    {                                                                 \
+        return F(y, sy, u, su, v, sv, a, sa, d, sd, m, w, h, att, f); \
+    }
+
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I420ToRGB24Matrix, uint8_t)
+#define I420ToRGB24Matrix avifI420ToRGB24Matrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I444ToARGBMatrix, uint8_t)
+#define I444ToARGBMatrix avifI444ToARGBMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I422ToARGBMatrix, uint8_t)
+#define I422ToARGBMatrix avifI422ToARGBMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I420ToARGBMatrix, uint8_t)
+#define I420ToARGBMatrix avifI420ToARGBMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I422ToRGBAMatrix, uint8_t)
+#define I422ToRGBAMatrix avifI422ToRGBAMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I420ToRGBAMatrix, uint8_t)
+#define I420ToRGBAMatrix avifI420ToRGBAMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I420ToRGB565Matrix, uint8_t)
+#define I420ToRGB565Matrix avifI420ToRGB565Matrix
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I420AlphaToARGBMatrix, uint8_t)
+#define I420AlphaToARGBMatrix avifI420AlphaToARGBMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I210ToARGBMatrix, uint16_t)
+#define I210ToARGBMatrix avifI210ToARGBMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I010ToARGBMatrix, uint16_t)
+#define I010ToARGBMatrix avifI010ToARGBMatrix
+
+#ifndef I400ToARGBMatrix
+AVIF_DEFINE_YUV400_TO_RGB_MATRIX_WRAPPER(I400ToARGBMatrix)
+#define I400ToARGBMatrix avifI400ToARGBMatrix
+#endif
+#ifndef I444ToRGB24Matrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I444ToRGB24Matrix, uint8_t)
+#define I444ToRGB24Matrix avifI444ToRGB24Matrix
+#endif
+#ifndef I422ToRGB565Matrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I422ToRGB565Matrix, uint8_t)
+#define I422ToRGB565Matrix avifI422ToRGB565Matrix
+#endif
+#ifndef I444AlphaToARGBMatrix
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I444AlphaToARGBMatrix, uint8_t)
+#define I444AlphaToARGBMatrix avifI444AlphaToARGBMatrix
+#endif
+#ifndef I422AlphaToARGBMatrix
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I422AlphaToARGBMatrix, uint8_t)
+#define I422AlphaToARGBMatrix avifI422AlphaToARGBMatrix
+#endif
+#ifndef I422ToRGB24MatrixFilter
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I422ToRGB24MatrixFilter, uint8_t)
+#define I422ToRGB24MatrixFilter avifI422ToRGB24MatrixFilter
+#endif
+#ifndef I420ToRGB24MatrixFilter
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I420ToRGB24MatrixFilter, uint8_t)
+#define I420ToRGB24MatrixFilter avifI420ToRGB24MatrixFilter
+#endif
+#ifndef I422ToARGBMatrixFilter
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I422ToARGBMatrixFilter, uint8_t)
+#define I422ToARGBMatrixFilter avifI422ToARGBMatrixFilter
+#endif
+#ifndef I420ToARGBMatrixFilter
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I420ToARGBMatrixFilter, uint8_t)
+#define I420ToARGBMatrixFilter avifI420ToARGBMatrixFilter
+#endif
+#ifndef I422AlphaToARGBMatrixFilter
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(I422AlphaToARGBMatrixFilter, uint8_t)
+#define I422AlphaToARGBMatrixFilter avifI422AlphaToARGBMatrixFilter
+#endif
+#ifndef I420AlphaToARGBMatrixFilter
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(I420AlphaToARGBMatrixFilter, uint8_t)
+#define I420AlphaToARGBMatrixFilter avifI420AlphaToARGBMatrixFilter
+#endif
+#ifndef I410ToARGBMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I410ToARGBMatrix, uint16_t)
+#define I410ToARGBMatrix avifI410ToARGBMatrix
+#endif
+#ifndef I012ToARGBMatrix
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I012ToARGBMatrix, uint16_t)
+#define I012ToARGBMatrix avifI012ToARGBMatrix
+#endif
+#ifndef I410AlphaToARGBMatrix
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I410AlphaToARGBMatrix, uint16_t)
+#define I410AlphaToARGBMatrix avifI410AlphaToARGBMatrix
+#endif
+#ifndef I210AlphaToARGBMatrix
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I210AlphaToARGBMatrix, uint16_t)
+#define I210AlphaToARGBMatrix avifI210AlphaToARGBMatrix
+#endif
+#ifndef I010AlphaToARGBMatrix
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I010AlphaToARGBMatrix, uint16_t)
+#define I010AlphaToARGBMatrix avifI010AlphaToARGBMatrix
+#endif
+#ifndef I210ToARGBMatrixFilter
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I210ToARGBMatrixFilter, uint16_t)
+#define I210ToARGBMatrixFilter avifI210ToARGBMatrixFilter
+#endif
+#ifndef I010ToARGBMatrixFilter
+AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I010ToARGBMatrixFilter, uint16_t)
+#define I010ToARGBMatrixFilter avifI010ToARGBMatrixFilter
+#endif
+#ifndef I210AlphaToARGBMatrixFilter
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(I210AlphaToARGBMatrixFilter, uint16_t)
+#define I210AlphaToARGBMatrixFilter avifI210AlphaToARGBMatrixFilter
+#endif
+#ifndef I010AlphaToARGBMatrixFilter
+AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(I010AlphaToARGBMatrixFilter, uint16_t)
+#define I010AlphaToARGBMatrixFilter avifI010AlphaToARGBMatrixFilter
+#endif
+
+#undef AVIF_DEFINE_YUV400_TO_RGB_MATRIX_WRAPPER
+#undef AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER
+#undef AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER
+#undef AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER
+#undef AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER
+
 // Returns AVIF_TRUE if the given yuvFormat and yuvDepth can be converted to 8-bit RGB using libyuv, AVIF_FALSE otherwise. When
 // AVIF_TRUE is returned, exactly one function pointers will be populated with the appropriate conversion function. If
 // alphaPreferred is set to AVIF_TRUE, then a function that can also copy the alpha channel will be preferred if available.
@@ -933,7 +1092,7 @@ static avifResult avifImageDownshiftTo8bpc(const avifImage * image, avifImage * 
     return AVIF_RESULT_OK;
 }
 
-IGNORE_CFI_ICALL avifResult avifImageYUVToRGBLibYUV(const avifImage * image, avifRGBImage * rgb, avifBool reformatAlpha, avifBool * alphaReformattedWithLibYUV)
+avifResult avifImageYUVToRGBLibYUV(const avifImage * image, avifRGBImage * rgb, avifBool reformatAlpha, avifBool * alphaReformattedWithLibYUV)
 {
     *alphaReformattedWithLibYUV = AVIF_FALSE;
     // The width, height, and stride parameters of libyuv functions are all of the int type.
