@@ -311,8 +311,8 @@ static void syntaxLong(void)
     printf("\n");
     if (avifCodecName(AVIF_CODEC_CHOICE_AOM, 0)) {
         printf("aom-specific advanced options:\n");
-        printf("    1. <key>=<value> applies to both the color (YUV) planes and the alpha plane (if present).\n");
-        printf("    2. color:<key>=<value> or c:<key>=<value> applies only to the color (YUV) planes.\n");
+        printf("    1. <key>=<value> applies to color, alpha and gain map items (if present).\n");
+        printf("    2. color:<key>=<value> or c:<key>=<value> applies only to the color (YUV) planes, excluding the gain map.\n");
         printf("    3. alpha:<key>=<value> or a:<key>=<value> applies only to the alpha plane (if present).\n");
         printf("       Since the alpha plane is encoded as a monochrome image, the options that refer to the chroma planes,\n");
         printf("       such as enable-chroma-deltaq=B, should not be used with the alpha plane. In addition, the film grain\n");

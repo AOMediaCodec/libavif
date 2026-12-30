@@ -116,6 +116,55 @@ ImagePtr CreateTestImageWithGainMap(bool base_rendition_is_hdr) {
   return image;
 }
 
+TEST(GainMapTest, AomColorOptionsDoNotAffectGainMap) {
+  if (!avifCodecName(AVIF_CODEC_CHOICE_AOM, AVIF_CODEC_FLAG_CAN_ENCODE) ||
+      !avifCodecName(AVIF_CODEC_CHOICE_AUTO, AVIF_CODEC_FLAG_CAN_DECODE)) {
+    GTEST_SKIP();
+  }
+  ImagePtr image = CreateTestImageWithGainMap(/*base_rendition_is_hdr=*/true);
+  ASSERT_NE(image, nullptr);
+  ImagePtr reference;
+  for (const char* key : {"", "c:cq-level", "color:cq-level", "cq-level"}) {
+    SCOPED_TRACE(key);
+    EncoderPtr encoder(avifEncoderCreate());
+    ASSERT_NE(encoder, nullptr);
+    encoder->codecChoice = AVIF_CODEC_CHOICE_AOM;
+    if (*key) {
+      ASSERT_EQ(avifEncoderSetCodecSpecificOption(encoder.get(), key, "63"),
+                AVIF_RESULT_OK);
+    }
+    testutil::AvifRwData encoded;
+    ASSERT_EQ(avifEncoderWrite(encoder.get(), image.get(), &encoded),
+              AVIF_RESULT_OK) << encoder->diag.error;
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    decoder->imageContentToDecode |= AVIF_IMAGE_CONTENT_GAIN_MAP;
+    ImagePtr decoded(avifImageCreateEmpty());
+    ASSERT_NE(decoded, nullptr);
+    ASSERT_EQ(avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
+                                    encoded.size),
+              AVIF_RESULT_OK);
+    ASSERT_NE(decoded->gainMap, nullptr);
+    ASSERT_NE(decoded->gainMap->image, nullptr);
+    if (!*key) {
+      reference = std::move(decoded);
+      continue;
+    }
+    // The override must still apply to the base image.
+    EXPECT_LT(testutil::GetPsnr(*reference, *decoded, /*ignore_alpha=*/true),
+              99.0);
+    if (std::strchr(key, ':')) {
+      EXPECT_TRUE(testutil::AreImagesEqual(*reference->gainMap->image,
+                                           *decoded->gainMap->image));
+    } else {
+      // An unprefixed override must still reach the gain map.
+      EXPECT_LT(testutil::GetPsnr(*reference->gainMap->image,
+                                  *decoded->gainMap->image),
+                99.0);
+    }
+  }
+}
+
 TEST(GainMapTest, EncodeDecodeBaseImageSdr) {
   ImagePtr image = CreateTestImageWithGainMap(/*base_rendition_is_hdr=*/false);
   ASSERT_NE(image, nullptr);

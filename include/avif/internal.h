@@ -626,6 +626,9 @@ typedef struct avifCodec
     struct avifCodecInternal * internal;        // up to each codec to use how it wants
     avifDiagnostics * diag;                     // Shallow copy; owned by avifEncoder or avifDecoder
 
+    // Encoder item whose codec-specific options apply.
+    avifItemCategory itemCategory;
+
     // Decoder options (for getNextImage):
     int maxThreads;               // See avifDecoder::maxThreads.
     uint32_t imageSizeLimit;      // See avifDecoder::imageSizeLimit.

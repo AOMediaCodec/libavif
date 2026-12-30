@@ -1351,6 +1351,7 @@ static avifResult avifEncoderAddImageItems(avifEncoder * encoder,
         AVIF_CHECKRES(avifEncoderDataCreateItem(encoder->data, encoder->data->imageItemType, infeName, infeNameSize, cellIndex, &item));
         AVIF_CHECKRES(avifCodecCreate(encoder->codecChoice, AVIF_CODEC_FLAG_CAN_ENCODE, &item->codec));
         item->codec->csOptions = encoder->csOptions;
+        item->codec->itemCategory = itemCategory;
         item->codec->diag = &encoder->diag;
         item->itemCategory = itemCategory;
         item->extraLayerCount = encoder->extraLayerCount;
