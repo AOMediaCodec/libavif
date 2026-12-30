@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <vector>
 
 #include "avif/avif.h"
@@ -294,6 +295,56 @@ TEST(AvifDecodeTest, AnimatedImageWithAlphaAndMetadataIgnoreAll) {
     GTEST_SKIP() << "AV1 Codec unavailable, skip the rest of the test.";
   }
   EXPECT_EQ(avifDecoderNextImage(decoder.get()), AVIF_RESULT_NO_CONTENT);
+}
+
+// imageCountLimit applies even if the color planes are not decoded.
+TEST(AvifDecodeTest, AnimatedImageCountLimit) {
+  const char* file_name = "colors-animated-8bpc-alpha-exif-xmp.avif";
+  for (avifImageContentTypeFlags content :
+       {AVIF_IMAGE_CONTENT_NONE, AVIF_IMAGE_CONTENT_COLOR,
+        AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA, AVIF_IMAGE_CONTENT_GAIN_MAP}) {
+    SCOPED_TRACE(content);
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    decoder->imageContentToDecode = content;
+    ASSERT_EQ(avifDecoderSetIOFile(
+                  decoder.get(), (std::string(data_path) + file_name).c_str()),
+              AVIF_RESULT_OK);
+
+    decoder->imageCountLimit = 0;  // Unlimited.
+    EXPECT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(decoder->imageCount, 5);
+    decoder->imageCountLimit = 5;
+    EXPECT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_OK);
+    EXPECT_EQ(decoder->imageCount, 5);
+    decoder->imageCountLimit = 4;
+    EXPECT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_BMFF_PARSE_FAILED);
+  }
+}
+
+// A small file claiming INT_MAX frames is rejected with the default settings.
+TEST(AvifDecodeTest, AnimatedImageCountLimitHugeSamplesPerChunk) {
+  testutil::AvifRwData avif =
+      testutil::ReadFile(std::string(data_path) + "colors-animated-8bpc.avif");
+  const uint8_t* kStsc = reinterpret_cast<const uint8_t*>("stsc");
+  uint8_t* stsc_position =
+      std::search(avif.data, avif.data + avif.size, kStsc, kStsc + 4);
+  ASSERT_LE(stsc_position + 20, avif.data + avif.size);
+  // Skip the box type, version, flags, entry_count and first_chunk fields.
+  WriteBE32(std::numeric_limits<int32_t>::max(), stsc_position + 16);
+
+  for (avifImageContentTypeFlags content :
+       {AVIF_IMAGE_CONTENT_NONE, AVIF_IMAGE_CONTENT_COLOR,
+        AVIF_IMAGE_CONTENT_COLOR_AND_ALPHA, AVIF_IMAGE_CONTENT_GAIN_MAP}) {
+    SCOPED_TRACE(content);
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    decoder->imageContentToDecode = content;
+    ASSERT_EQ(avifDecoderSetIOMemory(decoder.get(), avif.data, avif.size),
+              AVIF_RESULT_OK);
+    EXPECT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_BMFF_PARSE_FAILED)
+        << decoder->imageCount;
+  }
 }
 
 TEST(AvifDecodeTest, AnimatedImageWithDepthAndMetadata) {

@@ -590,33 +590,42 @@ static uint32_t avifGetSampleCountOfChunk(const avifSampleTableSampleToChunkArra
     return sampleCount;
 }
 
+// Outputs how many samples are in the sample table. Fails if it is more than imageCountLimit (0 means unlimited).
+static avifResult avifSampleTableGetSampleCount(const avifSampleTable * sampleTable,
+                                                const uint32_t imageCountLimit,
+                                                uint32_t * sampleTableSampleCount,
+                                                avifDiagnostics * diag)
+{
+    const uint32_t maxSampleCount = imageCountLimit ? imageCountLimit : UINT32_MAX;
+    *sampleTableSampleCount = 0;
+    for (uint32_t chunkIndex = 0; chunkIndex < sampleTable->chunks.count; ++chunkIndex) {
+        // First, figure out how many samples are in this chunk
+        const uint32_t sampleCount = avifGetSampleCountOfChunk(&sampleTable->sampleToChunks, chunkIndex);
+        if (sampleCount == 0) {
+            // chunks with 0 samples are invalid
+            avifDiagnosticsPrintf(diag, "Sample table contains a chunk with 0 samples");
+            return AVIF_RESULT_BMFF_PARSE_FAILED;
+        }
+
+        if (sampleCount > maxSampleCount - *sampleTableSampleCount) {
+            // This file exceeds the imageCountLimit, bail out
+            avifDiagnosticsPrintf(diag, imageCountLimit ? "Exceeded avifDecoder's imageCountLimit" : "Total number of samples exceeds UINT32_MAX");
+            return AVIF_RESULT_BMFF_PARSE_FAILED;
+        }
+        *sampleTableSampleCount += sampleCount;
+    }
+    return AVIF_RESULT_OK;
+}
+
 static avifResult avifCodecDecodeInputFillFromSampleTable(avifCodecDecodeInput * decodeInput,
                                                           avifSampleTable * sampleTable,
                                                           const uint32_t imageCountLimit,
                                                           const uint64_t sizeHint,
                                                           avifDiagnostics * diag)
 {
-    if (imageCountLimit) {
-        // Verify that the we're not about to exceed the frame count limit.
-
-        uint32_t imageCountLeft = imageCountLimit;
-        for (uint32_t chunkIndex = 0; chunkIndex < sampleTable->chunks.count; ++chunkIndex) {
-            // First, figure out how many samples are in this chunk
-            uint32_t sampleCount = avifGetSampleCountOfChunk(&sampleTable->sampleToChunks, chunkIndex);
-            if (sampleCount == 0) {
-                // chunks with 0 samples are invalid
-                avifDiagnosticsPrintf(diag, "Sample table contains a chunk with 0 samples");
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-
-            if (sampleCount > imageCountLeft) {
-                // This file exceeds the imageCountLimit, bail out
-                avifDiagnosticsPrintf(diag, "Exceeded avifDecoder's imageCountLimit");
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-            imageCountLeft -= sampleCount;
-        }
-    }
+    // Verify that we're not about to exceed the frame count limit.
+    uint32_t sampleTableSampleCount;
+    AVIF_CHECKRES(avifSampleTableGetSampleCount(sampleTable, imageCountLimit, &sampleTableSampleCount, diag));
 
     uint32_t sampleSizeIndex = 0;
     for (uint32_t chunkIndex = 0; chunkIndex < sampleTable->chunks.count; ++chunkIndex) {
@@ -6390,21 +6399,8 @@ avifResult avifDecoderReset(avifDecoder * decoder)
         if (colorTile) {
             imageCount = colorTile->input->samples.count;
         } else {
-            imageCount = 0;
-            for (uint32_t chunkIndex = 0; chunkIndex < colorTrack->sampleTable->chunks.count; ++chunkIndex) {
-                // First, figure out how many samples are in this chunk
-                uint32_t sampleCount = avifGetSampleCountOfChunk(&colorTrack->sampleTable->sampleToChunks, chunkIndex);
-                if (sampleCount == 0) {
-                    // chunks with 0 samples are invalid
-                    avifDiagnosticsPrintf(data->diag, "Sample table contains a chunk with 0 samples");
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                if (imageCount > UINT32_MAX - sampleCount) {
-                    avifDiagnosticsPrintf(data->diag, "Total number of samples exceeds UINT32_MAX");
-                    return AVIF_RESULT_BMFF_PARSE_FAILED;
-                }
-                imageCount += sampleCount;
-            }
+            // No color tile was created, so imageCountLimit was not enforced on the color track yet.
+            AVIF_CHECKRES(avifSampleTableGetSampleCount(colorTrack->sampleTable, decoder->imageCountLimit, &imageCount, data->diag));
         }
         if (imageCount > INT_MAX) {
             avifDiagnosticsPrintf(data->diag, "Total number of samples exceeds INT_MAX");
