@@ -24,6 +24,18 @@ Output format can be either JPEG, PNG or YUV4MPEG2 (Y4M).
 
 # OPTIONS
 
+**\--landlock**
+:   Require Linux Landlock ABI 4 or later in the build headers and kernel.
+    Apply restrictions after opening the input and before parsing it.
+    Abort if the policy cannot be installed. Disabled by default.
+    Use **\--info** or specify one new output file. Existing destinations,
+    **\--icc** and multi-file output (**\--index all**) are not supported.
+    The output is reserved with mode 0600 before parsing. On failure it may
+    remain empty or incomplete. Use a trusted destination directory.
+    Restrict new file reads, writes, creation, removal, execution and TCP bind
+    and connect. Only the reserved output may be reopened for writing.
+    Existing descriptors remain usable. This is not full network isolation.
+
 **-h**, **\--help**
 :   Show syntax help.
 

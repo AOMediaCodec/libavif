@@ -251,7 +251,11 @@ avifAppFileFormat avifGuessFileFormat(const char * filename)
     }
 
     // If we get here, the file header couldn't be read for some reason. Guess from the extension.
+    return avifGuessFileFormatFromExtension(filename);
+}
 
+avifAppFileFormat avifGuessFileFormatFromExtension(const char * filename)
+{
     const char * fileExt = strrchr(filename, '.');
     if (!fileExt) {
         return AVIF_APP_FILE_FORMAT_UNKNOWN;
