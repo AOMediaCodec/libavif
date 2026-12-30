@@ -350,6 +350,10 @@ typedef struct avifSampleTableTimeToSample
 {
     uint32_t sampleCount;
     uint32_t sampleDelta;
+    // Number of samples and sum of their deltas in all the previous entries. Filled while parsing,
+    // so that a sample can be located with a binary search.
+    uint64_t firstSample;
+    uint64_t firstTimestamp;
 } avifSampleTableTimeToSample;
 AVIF_ARRAY_DECLARE(avifSampleTableTimeToSampleArray, avifSampleTableTimeToSample, timeToSample);
 
@@ -423,19 +427,25 @@ static void avifSampleTableDestroy(avifSampleTable * sampleTable)
     avifFree(sampleTable);
 }
 
-static uint32_t avifSampleTableGetImageDelta(const avifSampleTable * sampleTable, uint32_t imageIndex)
+// Returns the entry that holds the sample imageIndex, or the last entry if imageIndex is past the end of the table.
+// Returns NULL if the table is empty.
+static const avifSampleTableTimeToSample * avifSampleTableFindTimeToSample(const avifSampleTable * sampleTable, uint32_t imageIndex)
 {
-    uint32_t maxSampleIndex = 0;
-    for (uint32_t i = 0; i < sampleTable->timeToSamples.count; ++i) {
-        const avifSampleTableTimeToSample * timeToSample = &sampleTable->timeToSamples.timeToSample[i];
-        maxSampleIndex += timeToSample->sampleCount;
-        if ((imageIndex < maxSampleIndex) || (i == (sampleTable->timeToSamples.count - 1))) {
-            return timeToSample->sampleDelta;
+    if (sampleTable->timeToSamples.count == 0) {
+        return NULL;
+    }
+    uint32_t low = 0;
+    uint32_t high = sampleTable->timeToSamples.count - 1;
+    while (low < high) {
+        const uint32_t mid = low + (high - low) / 2;
+        const avifSampleTableTimeToSample * timeToSample = &sampleTable->timeToSamples.timeToSample[mid];
+        if (imageIndex < timeToSample->firstSample + timeToSample->sampleCount) {
+            high = mid;
+        } else {
+            low = mid + 1;
         }
     }
-
-    // TODO: fail here?
-    return 1;
+    return &sampleTable->timeToSamples.timeToSample[low];
 }
 
 static avifCodecType avifSampleTableGetCodecType(const avifSampleTable * sampleTable)
@@ -579,15 +589,19 @@ void avifCodecDecodeInputDestroy(avifCodecDecodeInput * decodeInput)
 // Returns how many samples are in the chunk.
 static uint32_t avifGetSampleCountOfChunk(const avifSampleTableSampleToChunkArray * sampleToChunks, uint32_t chunkIndex)
 {
-    uint32_t sampleCount = 0;
-    for (int sampleToChunkIndex = sampleToChunks->count - 1; sampleToChunkIndex >= 0; --sampleToChunkIndex) {
-        const avifSampleTableSampleToChunk * sampleToChunk = &sampleToChunks->sampleToChunk[sampleToChunkIndex];
-        if (sampleToChunk->firstChunk <= (chunkIndex + 1)) {
-            sampleCount = sampleToChunk->samplesPerChunk;
-            break;
+    // Find the last entry with firstChunk <= chunkIndex + 1. The firstChunk values are strictly increasing.
+    const uint64_t chunkNumber = (uint64_t)chunkIndex + 1;
+    uint32_t low = 0;
+    uint32_t high = sampleToChunks->count;
+    while (low < high) {
+        const uint32_t mid = low + (high - low) / 2;
+        if (sampleToChunks->sampleToChunk[mid].firstChunk <= chunkNumber) {
+            low = mid + 1;
+        } else {
+            high = mid;
         }
     }
-    return sampleCount;
+    return (low == 0) ? 0 : sampleToChunks->sampleToChunk[low - 1].samplesPerChunk;
 }
 
 static avifResult avifCodecDecodeInputFillFromSampleTable(avifCodecDecodeInput * decodeInput,
@@ -3740,7 +3754,10 @@ static avifResult avifParseSampleToChunkBox(avifSampleTable * sampleTable, const
 
     uint32_t entryCount;
     AVIF_CHECKERR(avifROStreamReadU32(&s, &entryCount), AVIF_RESULT_BMFF_PARSE_FAILED); // unsigned int(32) entry_count;
-    uint32_t prevFirstChunk = 0;
+    // The entries of all the 'stsc' boxes of the track must be in increasing order, since they are searched together.
+    uint32_t prevFirstChunk = (sampleTable->sampleToChunks.count > 0)
+                                  ? sampleTable->sampleToChunks.sampleToChunk[sampleTable->sampleToChunks.count - 1].firstChunk
+                                  : 0;
     for (uint32_t i = 0; i < entryCount; ++i) {
         avifSampleTableSampleToChunk * sampleToChunk = (avifSampleTableSampleToChunk *)avifArrayPush(&sampleTable->sampleToChunks);
         AVIF_CHECKERR(sampleToChunk != NULL, AVIF_RESULT_OUT_OF_MEMORY);
@@ -3749,16 +3766,13 @@ static avifResult avifParseSampleToChunkBox(avifSampleTable * sampleTable, const
         AVIF_CHECKERR(avifROStreamReadU32(&s, &sampleToChunk->sampleDescriptionIndex),
                       AVIF_RESULT_BMFF_PARSE_FAILED); // unsigned int(32) sample_description_index;
         // The first_chunk fields should start with 1 and be strictly increasing.
-        if (i == 0) {
-            if (sampleToChunk->firstChunk != 1) {
-                avifDiagnosticsPrintf(diag, "Box[stsc] does not begin with chunk 1 [%u]", sampleToChunk->firstChunk);
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
-        } else {
-            if (sampleToChunk->firstChunk <= prevFirstChunk) {
-                avifDiagnosticsPrintf(diag, "Box[stsc] chunks are not strictly increasing");
-                return AVIF_RESULT_BMFF_PARSE_FAILED;
-            }
+        if (i == 0 && sampleToChunk->firstChunk != 1) {
+            avifDiagnosticsPrintf(diag, "Box[stsc] does not begin with chunk 1 [%u]", sampleToChunk->firstChunk);
+            return AVIF_RESULT_BMFF_PARSE_FAILED;
+        }
+        if (sampleToChunk->firstChunk <= prevFirstChunk) {
+            avifDiagnosticsPrintf(diag, "Box[stsc] chunks are not strictly increasing");
+            return AVIF_RESULT_BMFF_PARSE_FAILED;
         }
         prevFirstChunk = sampleToChunk->firstChunk;
     }
@@ -3820,6 +3834,17 @@ static avifResult avifParseTimeToSampleBox(avifSampleTable * sampleTable, const 
         AVIF_CHECKERR(timeToSample != NULL, AVIF_RESULT_OUT_OF_MEMORY);
         AVIF_CHECKERR(avifROStreamReadU32(&s, &timeToSample->sampleCount), AVIF_RESULT_BMFF_PARSE_FAILED); // unsigned int(32) sample_count;
         AVIF_CHECKERR(avifROStreamReadU32(&s, &timeToSample->sampleDelta), AVIF_RESULT_BMFF_PARSE_FAILED); // unsigned int(32) sample_delta;
+
+        timeToSample->firstSample = 0;
+        timeToSample->firstTimestamp = 0;
+        if (sampleTable->timeToSamples.count > 1) {
+            const avifSampleTableTimeToSample * prev = &sampleTable->timeToSamples.timeToSample[sampleTable->timeToSamples.count - 2];
+            const uint64_t prevDuration = (uint64_t)prev->sampleCount * prev->sampleDelta;
+            timeToSample->firstSample = prev->firstSample + prev->sampleCount;
+            // The sum saturates only after more than 2^32 samples, so no frame index selects a saturated entry.
+            timeToSample->firstTimestamp = (prevDuration > UINT64_MAX - prev->firstTimestamp) ? UINT64_MAX
+                                                                                              : prev->firstTimestamp + prevDuration;
+        }
     }
     return AVIF_RESULT_OK;
 }
@@ -7259,11 +7284,15 @@ avifResult avifDecoderNthImageTiming(const avifDecoder * decoder, uint32_t frame
     }
 
     outTiming->timescale = decoder->timescale;
-    outTiming->ptsInTimescales = 0;
-    for (uint32_t imageIndex = 0; imageIndex < frameIndex; ++imageIndex) {
-        outTiming->ptsInTimescales += avifSampleTableGetImageDelta(decoder->data->sourceSampleTable, imageIndex);
+    const avifSampleTableTimeToSample * timeToSample = avifSampleTableFindTimeToSample(decoder->data->sourceSampleTable, frameIndex);
+    if (timeToSample != NULL) {
+        outTiming->ptsInTimescales = timeToSample->firstTimestamp + (frameIndex - timeToSample->firstSample) * timeToSample->sampleDelta;
+        outTiming->durationInTimescales = timeToSample->sampleDelta;
+    } else {
+        // TODO: fail here?
+        outTiming->ptsInTimescales = frameIndex;
+        outTiming->durationInTimescales = 1;
     }
-    outTiming->durationInTimescales = avifSampleTableGetImageDelta(decoder->data->sourceSampleTable, frameIndex);
 
     if (outTiming->timescale > 0) {
         outTiming->pts = (double)outTiming->ptsInTimescales / (double)outTiming->timescale;

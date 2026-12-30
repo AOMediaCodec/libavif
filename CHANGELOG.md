@@ -74,6 +74,10 @@ The changes are relative to the previous release, unless the baseline is specifi
 * Switch avifgainmaputil from libargparse to p-ranav/argparse (configured via
   AVIF_ARGPARSE, ext/argparse.cmd, and cmake/Modules/LocalArgparse.cmake).
   Short flags with values now require a space (e.g. -q 50 instead of -q50).
+* Look up the 'stts' and 'stsc' entries of a track with a binary search. The
+  presentation time of a frame used to cost a pass over all earlier frames, and
+  the sample count of a chunk a pass over all 'stsc' entries. A track with more
+  than one non-empty 'stsc' box is now rejected.
 
 ## [1.4.2] - 2026-05-26
 
