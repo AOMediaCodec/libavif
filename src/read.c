@@ -122,6 +122,7 @@ typedef struct avifColourInformationBox
 #define MAX_PIXI_PLANE_DEPTHS 4
 typedef struct avifPixelInformationProperty
 {
+    uint8_t version;
     uint8_t planeDepths[MAX_PIXI_PLANE_DEPTHS];
     uint8_t planeCount;
 #if defined(AVIF_ENABLE_EXPERIMENTAL_EXTENDED_PIXI)
@@ -195,12 +196,17 @@ typedef struct avifProperty
 } avifProperty;
 AVIF_ARRAY_DECLARE(avifPropertyArray, avifProperty, prop);
 
-// Finds the first property of a given type.
+static avifBool avifIsUnsupportedPixi(const avifProperty * prop)
+{
+    return !memcmp(prop->type, "pixi", 4) && prop->u.pixi.version != 0;
+}
+
+// Track sample entries are searched directly, without going through 'ipma'.
 static const avifProperty * avifPropertyArrayFind(const avifPropertyArray * properties, const char * type)
 {
     for (uint32_t propertyIndex = 0; propertyIndex < properties->count; ++propertyIndex) {
         const avifProperty * prop = &properties->prop[propertyIndex];
-        if (!memcmp(prop->type, type, 4)) {
+        if (!memcmp(prop->type, type, 4) && !avifIsUnsupportedPixi(prop)) {
             return prop;
         }
     }
@@ -2874,10 +2880,14 @@ static avifBool avifParseImageMirrorProperty(avifProperty * prop, const uint8_t 
 static avifResult avifParsePixelInformationProperty(avifProperty * prop, const uint8_t * raw, size_t rawLen, avifDiagnostics * diag)
 {
     BEGIN_STREAM(s, raw, rawLen, diag, "Box[pixi]");
-    uint32_t flags = 0; // px_flags
-    AVIF_CHECKERR(avifROStreamReadAndEnforceVersion(&s, /*enforcedVersion=*/0, &flags), AVIF_RESULT_BMFF_PARSE_FAILED);
-
     avifPixelInformationProperty * pixi = &prop->u.pixi;
+    uint32_t flags;
+    AVIF_CHECKERR(avifROStreamReadVersionAndFlags(&s, &pixi->version, &flags), AVIF_RESULT_BMFF_PARSE_FAILED);
+    if (pixi->version != 0) {
+        // Preserve the slot in 'ipco' so that later 'ipma' indices remain valid.
+        return AVIF_RESULT_OK;
+    }
+
     AVIF_CHECKERR(avifROStreamRead(&s, &pixi->planeCount, 1), AVIF_RESULT_BMFF_PARSE_FAILED); // unsigned int (8) num_channels;
     if (pixi->planeCount < 1 || pixi->planeCount > MAX_PIXI_PLANE_DEPTHS) {
         avifDiagnosticsPrintf(diag, "Box[pixi] contains unsupported plane count [%u]", pixi->planeCount);
@@ -3161,10 +3171,8 @@ static avifResult avifParseItemPropertyAssociation(avifMeta * meta, const uint8_
             // Copy property to item
             const avifProperty * srcProp = &meta->properties.prop[propertyIndex];
 
-            // Some properties are supported and parsed by libavif.
-            // Other properties are forwarded to the user as opaque blobs.
-            const avifBool supportedType = !srcProp->isOpaque;
-            if (supportedType) {
+            const avifBool unsupportedPixi = avifIsUnsupportedPixi(srcProp);
+            if (!srcProp->isOpaque && !unsupportedPixi) {
                 if (essential) {
                     // Verify that it is legal for this property to be flagged as essential. Any
                     // types in this list are *required* in the spec to not be flagged as essential
@@ -3237,6 +3245,11 @@ static avifResult avifParseItemPropertyAssociation(avifMeta * meta, const uint8_
                     // Discovered an essential item property that libavif doesn't support!
                     // Make a note to ignore this item later.
                     item->hasUnsupportedEssentialProperty = AVIF_TRUE;
+                }
+
+                // An unsupported version cannot satisfy AVIF_STRICT_PIXI_REQUIRED.
+                if (unsupportedPixi) {
+                    continue;
                 }
 
                 // Will be forwarded to the user through avifImage::properties.

@@ -1,6 +1,7 @@
 // Copyright 2025 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <cstring>
 #include <iostream>
 #include <string>
 
@@ -87,6 +88,68 @@ TEST(AvifPixiTest, ExtendedPixiWorksEvenWithoutCMakeFlagOn) {
   EXPECT_EQ(image->yuvFormat, AVIF_PIXEL_FORMAT_YUV420);
   EXPECT_EQ(image->yuvChromaSamplePosition,
             AVIF_CHROMA_SAMPLE_POSITION_VERTICAL);
+}
+
+TEST(AvifPixiTest, UnassociatedUnsupportedVersion) {
+  testutil::AvifRwData encoded = testutil::ReadFile(
+      std::string(data_path) + "circle_custom_properties.avif");
+  ASSERT_GT(encoded.size, 475u);
+  // Remove both 'ipma' associations to property 2 ('1234'). The color and
+  // alpha items use the 'pixi' properties at indices 5 and 8, respectively.
+  ASSERT_EQ(std::memcmp(encoded.data + 267, "1234", 4), 0);
+  ASSERT_EQ(encoded.data[465], 2);
+  ASSERT_EQ(encoded.data[475], 2);
+  encoded.data[465] = encoded.data[475] = 0;
+  const ImagePtr reference = testutil::Decode(encoded.data, encoded.size);
+  ASSERT_NE(reference, nullptr);
+
+  // Changing the unused property must not shift any later property indices.
+  std::memcpy(encoded.data + 267, "pixi", 4);
+  encoded.data[271] = 1;  // version
+  const ImagePtr decoded = testutil::Decode(encoded.data, encoded.size);
+  ASSERT_NE(decoded, nullptr);
+  EXPECT_TRUE(testutil::AreImagesEqual(*reference, *decoded));
+}
+
+TEST(AvifPixiTest, AssociatedUnsupportedVersion) {
+  testutil::AvifRwData encoded =
+      testutil::ReadFile(std::string(data_path) + "extended_pixi.avif");
+  ASSERT_GT(encoded.size, 270u);
+  ASSERT_EQ(std::memcmp(encoded.data + 201, "pixi", 4), 0);
+  ASSERT_EQ(encoded.data[270], 2);  // 'ipma' association to 'pixi'
+  const ImagePtr reference = testutil::Decode(encoded.data, encoded.size);
+  ASSERT_NE(reference, nullptr);
+
+  ImagePtr decoded(avifImageCreateEmpty());
+  ASSERT_NE(decoded, nullptr);
+  const auto decode = [&](bool require_pixi) {
+    DecoderPtr decoder(avifDecoderCreate());
+    if (!decoder) return AVIF_RESULT_OUT_OF_MEMORY;
+    if (!require_pixi) decoder->strictFlags &= ~AVIF_STRICT_PIXI_REQUIRED;
+    return avifDecoderReadMemory(decoder.get(), decoded.get(), encoded.data,
+                                 encoded.size);
+  };
+
+  encoded.data[205] = 2;  // version
+  EXPECT_EQ(decode(/*require_pixi=*/true), AVIF_RESULT_BMFF_PARSE_FAILED);
+  ASSERT_EQ(decode(/*require_pixi=*/false), AVIF_RESULT_OK);
+  EXPECT_TRUE(testutil::AreImagesEqual(*reference, *decoded));
+
+  encoded.data[270] |= 0x80;  // essential
+  EXPECT_EQ(decode(/*require_pixi=*/false), AVIF_RESULT_MISSING_IMAGE_ITEM);
+}
+
+TEST(AvifPixiTest, UnsupportedVersionInTrack) {
+  testutil::AvifRwData encoded =
+      testutil::ReadFile(std::string(data_path) + "colors-animated-8bpc.avif");
+  ASSERT_GT(encoded.size, 875u);
+  // Replace 'ccst' in the visual sample entry, leaving 'ipco' untouched.
+  ASSERT_EQ(std::memcmp(encoded.data + 871, "ccst", 4), 0);
+  std::memcpy(encoded.data + 871, "pixi", 4);
+  encoded.data[875] = 1;  // version
+  const ImagePtr decoded = testutil::Decode(encoded.data, encoded.size);
+  ASSERT_NE(decoded, nullptr);
+  EXPECT_EQ(decoded->numProperties, 0u);
 }
 
 TEST(AvifHeaderFormatTest, ABI) {
