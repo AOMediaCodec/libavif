@@ -1223,7 +1223,11 @@ static avifResult avifEncoderDataCreateXMPItem(avifEncoderData * data, const avi
 }
 
 // Same as avifImageCopy() but pads the dstImage with border pixel values to reach dstWidth and dstHeight.
-static avifResult avifImageCopyAndPad(avifImage * const dstImage, const avifImage * srcImage, uint32_t dstWidth, uint32_t dstHeight)
+static avifResult avifImageCopyAndPad(avifImage * const dstImage,
+                                      const avifImage * srcImage,
+                                      uint32_t dstWidth,
+                                      uint32_t dstHeight,
+                                      avifPlanesFlags planes)
 {
     AVIF_ASSERT_OR_RETURN(dstImage);
     AVIF_ASSERT_OR_RETURN(!dstImage->width && !dstImage->height); // dstImage is not set yet.
@@ -1235,14 +1239,17 @@ static avifResult avifImageCopyAndPad(avifImage * const dstImage, const avifImag
     dstImage->width = dstWidth;
     dstImage->height = dstHeight;
 
-    if (srcImage->yuvPlanes[AVIF_CHAN_Y]) {
+    if ((planes & AVIF_PLANES_YUV) && srcImage->yuvPlanes[AVIF_CHAN_Y]) {
         AVIF_CHECKRES(avifImageAllocatePlanes(dstImage, AVIF_PLANES_YUV));
     }
-    if (srcImage->alphaPlane) {
+    if ((planes & AVIF_PLANES_A) && srcImage->alphaPlane) {
         AVIF_CHECKRES(avifImageAllocatePlanes(dstImage, AVIF_PLANES_A));
     }
     const avifBool usesU16 = avifImageUsesU16(srcImage);
     for (int plane = AVIF_CHAN_Y; plane <= AVIF_CHAN_A; ++plane) {
+        if ((plane == AVIF_CHAN_A) ? !(planes & AVIF_PLANES_A) : !(planes & AVIF_PLANES_YUV)) {
+            continue;
+        }
         const uint8_t * srcRow = avifImagePlane(srcImage, plane);
         const uint32_t srcRowBytes = avifImagePlaneRowBytes(srcImage, plane);
         const uint32_t srcPlaneWidth = avifImagePlaneWidth(srcImage, plane);
@@ -1254,6 +1261,17 @@ static avifResult avifImageCopyAndPad(avifImage * const dstImage, const avifImag
         const uint32_t dstPlaneWidth = avifImagePlaneWidth(dstImage, plane);
         const uint32_t dstPlaneHeight = avifImagePlaneHeight(dstImage, plane); // 0 for A if no alpha and 0 for UV if 4:0:0.
         const size_t dstPlaneWidthBytes = (size_t)dstPlaneWidth << usesU16;
+
+        if (dstPlaneWidth == 0 || dstPlaneHeight == 0) {
+            continue;
+        }
+        if (srcPlaneWidth == 0 || srcPlaneHeight == 0 || !srcRow || !dstRow) {
+            return AVIF_RESULT_NO_CONTENT;
+        }
+        if (srcRowBytes < srcPlaneWidthBytes || dstRowBytes < dstPlaneWidthBytes ||
+            (usesU16 && ((srcRowBytes % 2) != 0 || (dstRowBytes % 2) != 0))) {
+            return AVIF_RESULT_INVALID_ARGUMENT;
+        }
 
         for (uint32_t j = 0; j < srcPlaneHeight; ++j) {
             memcpy(dstRow, srcRow, srcPlaneWidthBytes);
@@ -1820,6 +1838,9 @@ static avifResult avifValidateGrid(uint32_t gridCols,
         AVIF_ASSERT_OR_RETURN(bottomRightCell->gainMap && bottomRightCell->gainMap->image);
         bottomRightCell = bottomRightCell->gainMap->image;
     }
+    if (!firstCell->width || !firstCell->height || !bottomRightCell->width || !bottomRightCell->height) {
+        return AVIF_RESULT_NO_CONTENT;
+    }
     const uint32_t tileWidth = firstCell->width;
     const uint32_t tileHeight = firstCell->height;
     if ((tileWidth > 65536) || (tileHeight > 65536)) {
@@ -1856,8 +1877,9 @@ static avifResult avifValidateGrid(uint32_t gridCols,
         if ((cellImage->depth != firstCell->depth) || (cellImage->yuvFormat != firstCell->yuvFormat) ||
             (cellImage->yuvRange != firstCell->yuvRange) || (cellImage->colorPrimaries != firstCell->colorPrimaries) ||
             (cellImage->transferCharacteristics != firstCell->transferCharacteristics) ||
-            (cellImage->matrixCoefficients != firstCell->matrixCoefficients) || (!!cellImage->alphaPlane != !!firstCell->alphaPlane) ||
-            (cellImage->alphaPremultiplied != firstCell->alphaPremultiplied)) {
+            (cellImage->matrixCoefficients != firstCell->matrixCoefficients) ||
+            (!validateGainMap &&
+             ((!!cellImage->alphaPlane != !!firstCell->alphaPlane) || (cellImage->alphaPremultiplied != firstCell->alphaPremultiplied)))) {
             avifDiagnosticsPrintf(diag,
                                   "all grid cells should have the same value for: depth, yuvFormat, yuvRange, colorPrimaries, "
                                   "transferCharacteristics, matrixCoefficients, alphaPlane presence, alphaPremultiplied");
@@ -1875,8 +1897,31 @@ static avifResult avifValidateGrid(uint32_t gridCols,
             return AVIF_RESULT_INVALID_ARGUMENT;
         }
 
-        if (!cellImage->yuvPlanes[AVIF_CHAN_Y]) {
-            return AVIF_RESULT_NO_CONTENT;
+        const avifBool usesU16 = avifImageUsesU16(cellImage);
+        // Gain map alphaPlane/alphaRowBytes are documented as ignored (avif.h).
+        const int maxPlane = validateGainMap ? AVIF_CHAN_V : AVIF_CHAN_A;
+        for (int plane = AVIF_CHAN_Y; plane <= maxPlane; ++plane) {
+            const uint32_t planeWidth = avifImagePlaneWidth(cellImage, plane);
+            const uint32_t planeHeight = avifImagePlaneHeight(cellImage, plane);
+            if (planeWidth == 0 || planeHeight == 0) {
+                continue;
+            }
+            if (!avifImagePlane(cellImage, plane)) {
+                return AVIF_RESULT_NO_CONTENT;
+            }
+            const size_t minRowBytes = (size_t)planeWidth << usesU16;
+            const uint32_t rowBytes = avifImagePlaneRowBytes(cellImage, plane);
+            if (rowBytes < minRowBytes || (usesU16 && (rowBytes % 2) != 0)) {
+                avifDiagnosticsPrintf(diag,
+                                      "%s cell %u plane %d has invalid rowBytes: expected %sat least %zu found %u",
+                                      validateGainMap ? "gain map" : "image",
+                                      cellIndex,
+                                      plane,
+                                      usesU16 ? "even value " : "",
+                                      minRowBytes,
+                                      rowBytes);
+                return AVIF_RESULT_INVALID_ARGUMENT;
+            }
         }
     }
 
@@ -2258,8 +2303,10 @@ static avifResult avifEncoderAddImageInternal(avifEncoder * encoder,
                 // Pad the right-most and/or bottom-most tiles so that all tiles share the same dimensions.
                 cellImagePlaceholder = avifImageCreateEmpty();
                 AVIF_CHECKERR(cellImagePlaceholder, AVIF_RESULT_OUT_OF_MEMORY);
-                const avifResult result =
-                    avifImageCopyAndPad(cellImagePlaceholder, cellImage, firstCellImage->width, firstCellImage->height);
+                const avifPlanesFlags padPlanes =
+                    (item->itemCategory == AVIF_ITEM_GAIN_MAP) ? AVIF_PLANES_YUV : AVIF_PLANES_ALL;
+                const avifResult result = avifImageCopyAndPad(
+                    cellImagePlaceholder, cellImage, firstCellImage->width, firstCellImage->height, padPlanes);
                 if (result != AVIF_RESULT_OK) {
                     avifImageDestroy(cellImagePlaceholder);
                     return result;

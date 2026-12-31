@@ -499,5 +499,267 @@ TEST(GridApiTest, CellsTooManyForDimgReferenceCount) {
             AVIF_RESULT_INVALID_IMAGE_GRID);
 }
 
+
+TEST(GridApiTest, MissingChromaPlane) {
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->speed = AVIF_SPEED_FASTEST;
+
+  // Right-most cell is narrower (triggers avifImageCopyAndPad) and lacks U.
+  ImagePtr cell_0 = testutil::CreateImage(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ImagePtr cell_1 = testutil::CreateImage(
+      16, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(cell_0, nullptr);
+  ASSERT_NE(cell_1, nullptr);
+  testutil::FillImageGradient(cell_0.get());
+  testutil::FillImageGradient(cell_1.get());
+
+  uint8_t* const saved_u = cell_1->yuvPlanes[AVIF_CHAN_U];
+  cell_1->yuvPlanes[AVIF_CHAN_U] = nullptr;
+  const avifImage* cell_image_ptrs[2] = {cell_0.get(), cell_1.get()};
+  EXPECT_EQ(
+      avifEncoderAddImageGrid(encoder.get(), /*gridCols=*/2, /*gridRows=*/1,
+                              cell_image_ptrs, AVIF_ADD_IMAGE_FLAG_SINGLE),
+      AVIF_RESULT_NO_CONTENT);
+  cell_1->yuvPlanes[AVIF_CHAN_U] = saved_u;
+
+  // Missing V plane on a single YUV444 image.
+  ImagePtr yuv444 = testutil::CreateImage(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV444, AVIF_PLANES_YUV);
+  ASSERT_NE(yuv444, nullptr);
+  uint8_t* const saved_v = yuv444->yuvPlanes[AVIF_CHAN_V];
+  yuv444->yuvPlanes[AVIF_CHAN_V] = nullptr;
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), yuv444.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_NO_CONTENT);
+  yuv444->yuvPlanes[AVIF_CHAN_V] = saved_v;
+
+  // Missing U plane on a gain map grid cell.
+  cell_0->gainMap = avifGainMapCreate();
+  cell_1->gainMap = avifGainMapCreate();
+  ASSERT_NE(cell_0->gainMap, nullptr);
+  ASSERT_NE(cell_1->gainMap, nullptr);
+  cell_0->gainMap->image = avifImageCreate(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420);
+  cell_1->gainMap->image = avifImageCreate(
+      16, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420);
+  ASSERT_NE(cell_0->gainMap->image, nullptr);
+  ASSERT_NE(cell_1->gainMap->image, nullptr);
+  ASSERT_EQ(avifImageAllocatePlanes(cell_0->gainMap->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  ASSERT_EQ(avifImageAllocatePlanes(cell_1->gainMap->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  testutil::FillImageGradient(cell_0->gainMap->image);
+  testutil::FillImageGradient(cell_1->gainMap->image);
+  uint8_t* const saved_gm_u = cell_1->gainMap->image->yuvPlanes[AVIF_CHAN_U];
+  cell_1->gainMap->image->yuvPlanes[AVIF_CHAN_U] = nullptr;
+  EXPECT_EQ(
+      avifEncoderAddImageGrid(encoder.get(), /*gridCols=*/2, /*gridRows=*/1,
+                              cell_image_ptrs, AVIF_ADD_IMAGE_FLAG_SINGLE),
+      AVIF_RESULT_NO_CONTENT);
+  cell_1->gainMap->image->yuvPlanes[AVIF_CHAN_U] = saved_gm_u;
+
+  // Monochrome (YUV400) grid with NULL U/V planes must still succeed.
+  ImagePtr mono_0 = testutil::CreateImage(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV400, AVIF_PLANES_YUV);
+  ImagePtr mono_1 = testutil::CreateImage(
+      16, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV400, AVIF_PLANES_YUV);
+  ASSERT_NE(mono_0, nullptr);
+  ASSERT_NE(mono_1, nullptr);
+  testutil::FillImageGradient(mono_0.get());
+  testutil::FillImageGradient(mono_1.get());
+  ASSERT_EQ(mono_0->yuvPlanes[AVIF_CHAN_U], nullptr);
+  ASSERT_EQ(mono_1->yuvPlanes[AVIF_CHAN_V], nullptr);
+  const avifImage* mono_ptrs[2] = {mono_0.get(), mono_1.get()};
+  EXPECT_EQ(
+      avifEncoderAddImageGrid(encoder.get(), /*gridCols=*/2, /*gridRows=*/1,
+                              mono_ptrs, AVIF_ADD_IMAGE_FLAG_SINGLE),
+      AVIF_RESULT_OK);
+}
+
+TEST(GridApiTest, InvalidRowBytes) {
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->speed = AVIF_SPEED_FASTEST;
+
+  // Luma rowBytes smaller than width (8-bit).
+  ImagePtr yuv8 = testutil::CreateImage(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_ALL);
+  ASSERT_NE(yuv8, nullptr);
+  const uint32_t saved_y_rb = yuv8->yuvRowBytes[AVIF_CHAN_Y];
+  yuv8->yuvRowBytes[AVIF_CHAN_Y] = 32;
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), yuv8.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  yuv8->yuvRowBytes[AVIF_CHAN_Y] = saved_y_rb;
+
+  // Alpha rowBytes smaller than width when alphaPlane is present.
+  const uint32_t saved_a_rb = yuv8->alphaRowBytes;
+  yuv8->alphaRowBytes = 0;
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), yuv8.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  yuv8->alphaRowBytes = saved_a_rb;
+
+  // Chroma rowBytes smaller than 2*planeWidth on a 10-bit (U16) YUV420 image.
+  ImagePtr yuv10 = testutil::CreateImage(
+      64, 64, /*depth=*/10, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_ALL);
+  ASSERT_NE(yuv10, nullptr);
+  const uint32_t saved_u_rb = yuv10->yuvRowBytes[AVIF_CHAN_U];
+  yuv10->yuvRowBytes[AVIF_CHAN_U] = 32;  // Requires at least 32 * 2 = 64 bytes.
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), yuv10.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  yuv10->yuvRowBytes[AVIF_CHAN_U] = saved_u_rb;
+
+  // Odd rowBytes on a 10-bit (U16) image must be rejected.
+  const uint32_t saved_y10_rb = yuv10->yuvRowBytes[AVIF_CHAN_Y];
+  yuv10->yuvRowBytes[AVIF_CHAN_Y] = 64 * 2 + 1;
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), yuv10.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  yuv10->yuvRowBytes[AVIF_CHAN_Y] = saved_y10_rb;
+
+  const uint32_t saved_a10_rb = yuv10->alphaRowBytes;
+  yuv10->alphaRowBytes = 64 * 2 + 1;
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), yuv10.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  yuv10->alphaRowBytes = saved_a10_rb;
+
+  // Positive case: 10-bit image with valid even padded strides succeeds.
+  ImagePtr padded10(
+      avifImageCreate(64, 64, /*depth=*/10, AVIF_PIXEL_FORMAT_YUV420));
+  ASSERT_NE(padded10, nullptr);
+  const uint32_t y_stride = 64 * 2 + 16;
+  const uint32_t uv_stride = 32 * 2 + 16;
+  std::vector<uint8_t> y_buf(y_stride * 64, 0);
+  std::vector<uint8_t> u_buf(uv_stride * 32, 0);
+  std::vector<uint8_t> v_buf(uv_stride * 32, 0);
+  std::vector<uint8_t> a_buf(y_stride * 64, 0);
+  padded10->yuvPlanes[AVIF_CHAN_Y] = y_buf.data();
+  padded10->yuvRowBytes[AVIF_CHAN_Y] = y_stride;
+  padded10->yuvPlanes[AVIF_CHAN_U] = u_buf.data();
+  padded10->yuvRowBytes[AVIF_CHAN_U] = uv_stride;
+  padded10->yuvPlanes[AVIF_CHAN_V] = v_buf.data();
+  padded10->yuvRowBytes[AVIF_CHAN_V] = uv_stride;
+  padded10->alphaPlane = a_buf.data();
+  padded10->alphaRowBytes = y_stride;
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), padded10.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_OK);
+}
+
+TEST(GridApiTest, ZeroDimensionGainMap) {
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->speed = AVIF_SPEED_FASTEST;
+
+  // Single image with an allocated gain map whose width is zero.
+  ImagePtr image = testutil::CreateImage(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  image->gainMap = avifGainMapCreate();
+  ASSERT_NE(image->gainMap, nullptr);
+  image->gainMap->image = avifImageCreate(
+      /*width=*/64, /*height=*/64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV400);
+  ASSERT_NE(image->gainMap->image, nullptr);
+  ASSERT_EQ(avifImageAllocatePlanes(image->gainMap->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  ASSERT_NE(image->gainMap->image->yuvPlanes[AVIF_CHAN_Y], nullptr);
+  image->gainMap->image->width = 0;
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), image.get(),
+                                /*durationInTimescales=*/1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_NO_CONTENT);
+  image->gainMap->image->width = 64;
+
+  // Multi-cell grid where the bottom-right gain map cell has height == 0.
+  ImagePtr cell_0 = testutil::CreateImage(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ImagePtr cell_1 = testutil::CreateImage(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(cell_0, nullptr);
+  ASSERT_NE(cell_1, nullptr);
+  cell_0->gainMap = avifGainMapCreate();
+  cell_1->gainMap = avifGainMapCreate();
+  ASSERT_NE(cell_0->gainMap, nullptr);
+  ASSERT_NE(cell_1->gainMap, nullptr);
+  cell_0->gainMap->image = avifImageCreate(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV400);
+  cell_1->gainMap->image = avifImageCreate(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV400);
+  ASSERT_NE(cell_0->gainMap->image, nullptr);
+  ASSERT_NE(cell_1->gainMap->image, nullptr);
+  ASSERT_EQ(avifImageAllocatePlanes(cell_0->gainMap->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  ASSERT_EQ(avifImageAllocatePlanes(cell_1->gainMap->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  cell_1->gainMap->image->height = 0;
+  const avifImage* cell_ptrs[2] = {cell_0.get(), cell_1.get()};
+  EXPECT_EQ(
+      avifEncoderAddImageGrid(encoder.get(), /*gridCols=*/2, /*gridRows=*/1,
+                              cell_ptrs, AVIF_ADD_IMAGE_FLAG_SINGLE),
+      AVIF_RESULT_NO_CONTENT);
+  cell_1->gainMap->image->height = 64;
+}
+
+TEST(GridApiTest, GainMapIgnoresAlphaMetadata) {
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->speed = AVIF_SPEED_FASTEST;
+
+  // Per avif.h, gainMap->image alphaPlane/alphaRowBytes are ignored.
+  ImagePtr cell_0 = testutil::CreateImage(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ImagePtr cell_1 = testutil::CreateImage(
+      16, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(cell_0, nullptr);
+  ASSERT_NE(cell_1, nullptr);
+  testutil::FillImageGradient(cell_0.get());
+  testutil::FillImageGradient(cell_1.get());
+
+  cell_0->gainMap = avifGainMapCreate();
+  cell_1->gainMap = avifGainMapCreate();
+  ASSERT_NE(cell_0->gainMap, nullptr);
+  ASSERT_NE(cell_1->gainMap, nullptr);
+  cell_0->gainMap->image = avifImageCreate(
+      64, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV400);
+  cell_1->gainMap->image = avifImageCreate(
+      16, 64, /*depth=*/8, AVIF_PIXEL_FORMAT_YUV400);
+  ASSERT_NE(cell_0->gainMap->image, nullptr);
+  ASSERT_NE(cell_1->gainMap->image, nullptr);
+  ASSERT_EQ(avifImageAllocatePlanes(cell_0->gainMap->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  ASSERT_EQ(avifImageAllocatePlanes(cell_1->gainMap->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  testutil::FillImageGradient(cell_0->gainMap->image);
+  testutil::FillImageGradient(cell_1->gainMap->image);
+
+  // Attach an irrelevant alphaPlane with rowBytes == 0 only on cell_1's gain
+  // map (which also triggers avifImageCopyAndPad). Must still succeed.
+  uint8_t dummy_alpha = 0;
+  cell_1->gainMap->image->alphaPlane = &dummy_alpha;
+  cell_1->gainMap->image->alphaRowBytes = 0;
+
+  const avifImage* cell_ptrs[2] = {cell_0.get(), cell_1.get()};
+  EXPECT_EQ(
+      avifEncoderAddImageGrid(encoder.get(), /*gridCols=*/2, /*gridRows=*/1,
+                              cell_ptrs, AVIF_ADD_IMAGE_FLAG_SINGLE),
+      AVIF_RESULT_OK);
+  testutil::AvifRwData encoded_avif;
+  EXPECT_EQ(avifEncoderFinish(encoder.get(), &encoded_avif), AVIF_RESULT_OK);
+}
+
 }  // namespace
 }  // namespace avif
