@@ -27,13 +27,17 @@ ENCODED_FILE_2x2="avif_test_cmd_grid_2x2_encoded.avif"
 DECODED_FILE_2x2="avif_test_cmd_grid_2x2_decoded.png"
 ENCODED_FILE_7x5="avif_test_cmd_grid_7x5_encoded.avif"
 DECODED_FILE_7x5="avif_test_cmd_grid_7x5_decoded.png"
+GRAY_JPEG="avif_test_cmd_grid_gray.jpg"
+GRAY_Y4M="avif_test_cmd_grid_gray"
+OUT_MSG="avif_test_cmd_grid_out_msg.txt"
 
 # Cleanup
 cleanup() {
   pushd ${TMP_DIR}
     rm -f -- "${ENCODED_FILE}" "${DECODED_FILE}" \
              "${ENCODED_FILE_2x2}" "${DECODED_FILE_2x2}" \
-             "${ENCODED_FILE_7x5}" "${DECODED_FILE_7x5}"
+             "${ENCODED_FILE_7x5}" "${DECODED_FILE_7x5}" \
+             "${GRAY_JPEG}" "${GRAY_Y4M}_6.y4m" "${GRAY_Y4M}_1.y4m" "${OUT_MSG}"
   popd
 }
 trap cleanup EXIT
@@ -52,6 +56,20 @@ pushd ${TMP_DIR}
   echo "Testing monochrome grid with odd width (403 px)"
   "${AVIFENC}" -s 8 "${INPUT_PNG}" --grid 2x2 --yuv 400 --ignore-icc -o "${ENCODED_FILE_2x2}"
   "${AVIFDEC}" "${ENCODED_FILE_2x2}" "${DECODED_FILE_2x2}"
+
+  # Decoding the monochrome grid to JPEG gives us a single-component input.
+  echo "Testing direct grayscale JPEG import with BT.601 and BT.709"
+  "${AVIFDEC}" --ignore-exif --ignore-xmp "${ENCODED_FILE_2x2}" "${GRAY_JPEG}"
+  for MATRIX in 6 1; do
+    "${AVIFENC}" -s 8 -q 100 --grid 2x2 --depth 8 --yuv 400 --range full \
+      --cicp "1/13/${MATRIX}" "${GRAY_JPEG}" -o "${ENCODED_FILE}" > "${OUT_MSG}"
+    grep -F "Directly copied JPEG pixel data" "${OUT_MSG}"
+    "${AVIFDEC}" "${ENCODED_FILE}" "${GRAY_Y4M}_${MATRIX}.y4m" > "${OUT_MSG}"
+    grep "Format *: YUV400$" "${OUT_MSG}"
+    grep "Matrix Coeffs[.] *: ${MATRIX}$" "${OUT_MSG}"
+  done
+  # Changing the matrix must preserve the decoded luma samples.
+  cmp "${GRAY_Y4M}_6.y4m" "${GRAY_Y4M}_1.y4m"
 
   echo "Testing max grid"
   "${AVIFENC}" -s 8 "${INPUT_PNG}" --grid 7x5 -o "${ENCODED_FILE_7x5}"
