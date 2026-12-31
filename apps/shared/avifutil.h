@@ -51,6 +51,9 @@ char * avifFileFormatToString(avifAppFileFormat format);
 // Guesses the format of a file by looking at the first bytes, or at the extension if the file
 // can't be read or is empty.
 avifAppFileFormat avifGuessFileFormat(const char * filename);
+
+// Determines the format from the name alone, without opening the file.
+avifAppFileFormat avifGuessFileFormatFromExtension(const char * filename);
 // Guesses the format of a buffer by looking at the first bytes.
 avifAppFileFormat avifGuessBufferFileFormat(const uint8_t * data, size_t size);
 

@@ -5,6 +5,15 @@
 # at once with CMake's ctest command line tool from the build folder.
 enable_testing()
 
+if(AVIF_BUILD_APPS AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(Threads REQUIRED)
+    add_executable(avifdec_landlock_test avifdec_landlock_test.c)
+    target_include_directories(avifdec_landlock_test PRIVATE "${AVIF_SOURCE_DIR}/apps")
+    target_link_libraries(avifdec_landlock_test PRIVATE Threads::Threads)
+    add_test(NAME avifdec_landlock COMMAND avifdec_landlock_test)
+    set_tests_properties(avifdec_landlock PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
 ################################################################################
 # C tests and tools
 
@@ -276,6 +285,15 @@ if(AVIF_BUILD_APPS)
     endif()
     target_link_libraries(are_images_equal aviftest_helpers avif_enable_warnings)
     add_cmd_test(test_cmd ${CMAKE_CURRENT_SOURCE_DIR}/data)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        set(AVIF_LANDLOCK_PROBE $<TARGET_FILE:avifdec_landlock_test>)
+    else()
+        set(AVIF_LANDLOCK_PROBE unsupported)
+    endif()
+    add_cmd_test(
+        test_cmd_landlock "${CMAKE_CURRENT_SOURCE_DIR}/data/colors_sdr_srgb.avif" $<TARGET_FILE:avifdec> ${AVIF_LANDLOCK_PROBE}
+    )
+    set_tests_properties(test_cmd_landlock PROPERTIES SKIP_RETURN_CODE 77)
     add_cmd_test(test_cmd_animation ${CMAKE_CURRENT_SOURCE_DIR}/data)
     add_cmd_test(test_cmd_depth_extension ${CMAKE_CURRENT_SOURCE_DIR}/data)
     add_cmd_test(test_cmd_grid ${CMAKE_CURRENT_SOURCE_DIR}/data)

@@ -1,7 +1,12 @@
 // Copyright 2019 Joe Drago. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE
+#endif
+
 #include "avif/avif.h"
+#include "avifdec_landlock.h"
 
 #include "avifjpeg.h"
 #include "avifpng.h"
@@ -29,6 +34,7 @@ static void syntax(void)
     printf("Syntax: avifdec [options] input.avif output.[jpg|jpeg|png|y4m]\n");
     printf("        avifdec --info    input.avif\n");
     printf("Options:\n");
+    printf("    --landlock        : Require Linux Landlock ABI 4+ for --info or one new output file (no --icc)\n");
     printf("    -h,--help         : Show syntax help\n");
     printf("    -V,--version      : Show the version number\n");
     printf("    -j,--jobs J       : Number of jobs (worker threads), or 'all' to potentially use as many cores as possible. (Default: all)\n");
@@ -97,6 +103,7 @@ int main(int argc, char * argv[])
     int pngCompressionLevel = -1; // -1 is a sentinel to avifPNGWrite() to skip calling png_set_compression_level()
     avifCodecChoice codecChoice = AVIF_CODEC_CHOICE_AUTO;
     avifBool infoOnly = AVIF_FALSE;
+    avifBool requireLandlock = AVIF_FALSE;
     avifChromaUpsampling chromaUpsampling = AVIF_CHROMA_UPSAMPLING_AUTOMATIC;
     const char * iccOverrideFilename = NULL;
     avifBool ignoreExif = AVIF_FALSE;
@@ -224,6 +231,8 @@ int main(int argc, char * argv[])
             strictFlags = AVIF_STRICT_DISABLED;
         } else if (!strcmp(arg, "-i") || !strcmp(arg, "--info")) {
             infoOnly = AVIF_TRUE;
+        } else if (!strcmp(arg, "--landlock")) {
+            requireLandlock = AVIF_TRUE;
         } else if (!strcmp(arg, "--ignore-exif")) {
             ignoreExif = AVIF_TRUE;
         } else if (!strcmp(arg, "--ignore-xmp")) {
@@ -285,6 +294,15 @@ int main(int argc, char * argv[])
         return 1;
     }
 
+    if (requireLandlock && iccOverrideFilename) {
+        fprintf(stderr, "ERROR: --landlock cannot be combined with --icc\n");
+        return 1;
+    }
+    if (requireLandlock && !infoOnly && (frameIndex == DECODE_ALL_FRAMES)) {
+        fprintf(stderr, "ERROR: --landlock requires a single output file (no --index all)\n");
+        return 1;
+    }
+
     avifAppFileFormat outputFormat = AVIF_APP_FILE_FORMAT_UNKNOWN;
     if (infoOnly) {
         if (outputFilename) {
@@ -298,7 +316,17 @@ int main(int argc, char * argv[])
             syntax();
             return 1;
         }
-        outputFormat = avifGuessFileFormat(outputFilename);
+        // A sandboxed output must be new. Do not inspect an existing destination.
+        if (requireLandlock) {
+            outputFormat = avifGuessFileFormatFromExtension(outputFilename);
+            if (outputFormat != AVIF_APP_FILE_FORMAT_PNG && outputFormat != AVIF_APP_FILE_FORMAT_JPEG &&
+                outputFormat != AVIF_APP_FILE_FORMAT_Y4M) {
+                fprintf(stderr, "ERROR: --landlock expects a PNG, JPEG or Y4M output\n");
+                return 1;
+            }
+        } else {
+            outputFormat = avifGuessFileFormat(outputFilename);
+        }
         if (outputFormat == AVIF_APP_FILE_FORMAT_UNKNOWN) {
             fprintf(stderr, "Cannot determine output file extension: %s\n", outputFilename);
             return 1;
@@ -336,6 +364,10 @@ int main(int argc, char * argv[])
     avifResult result = avifDecoderSetIOFile(decoder, inputFilename);
     if (result != AVIF_RESULT_OK) {
         fprintf(stderr, "Cannot open file for read: %s\n", inputFilename);
+        goto cleanup;
+    }
+
+    if (requireLandlock && (avifdecEnterLandlock(outputFilename) != 0)) {
         goto cleanup;
     }
 
