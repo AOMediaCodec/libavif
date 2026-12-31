@@ -375,8 +375,13 @@ cleanup:
 // and values ranging in [bucketMin, bucketMax] (values outside of the range are added to the first/last buckets).
 static int avifValueToBucketIdx(float v, float bucketMin, float bucketMax, int numBuckets)
 {
+    const float range = bucketMax - bucketMin;
+    if (numBuckets <= 1 || !isfinite(v) || !isfinite(range) || range <= 0.0f) {
+        return 0;
+    }
     v = AVIF_CLAMP(v, bucketMin, bucketMax);
-    return AVIF_MIN((int)avifRoundf((v - bucketMin) / (bucketMax - bucketMin) * numBuckets), numBuckets - 1);
+    const int idx = (int)avifRoundf((v - bucketMin) / range * numBuckets);
+    return AVIF_CLAMP(idx, 0, numBuckets - 1);
 }
 // Returns the lower end of the value range belonging to the given histogram bucket.
 static float avifBucketIdxToValue(int idx, float bucketMin, float bucketMax, int numBuckets)
@@ -386,6 +391,10 @@ static float avifBucketIdxToValue(int idx, float bucketMin, float bucketMax, int
 
 avifResult avifFindMinMaxWithoutOutliers(const float * gainMapF, size_t numPixels, float * rangeMin, float * rangeMax)
 {
+    if (gainMapF == NULL || numPixels == 0 || !isfinite(gainMapF[0])) {
+        return AVIF_RESULT_INVALID_ARGUMENT;
+    }
+
     const float bucketSize = 0.01f;        // Size of one bucket. Empirical value.
     const float maxOutliersRatio = 0.001f; // 0.1%
     const int maxOutliersOnEachSide = (int)avifRoundf(numPixels * maxOutliersRatio / 2.0f);
@@ -393,18 +402,26 @@ avifResult avifFindMinMaxWithoutOutliers(const float * gainMapF, size_t numPixel
     float min = gainMapF[0];
     float max = gainMapF[0];
     for (size_t i = 1; i < numPixels; ++i) {
+        if (!isfinite(gainMapF[i])) {
+            return AVIF_RESULT_INVALID_ARGUMENT;
+        }
         min = AVIF_MIN(min, gainMapF[i]);
         max = AVIF_MAX(max, gainMapF[i]);
     }
 
     *rangeMin = min;
     *rangeMax = max;
-    if ((max - min) <= (bucketSize * 2) || maxOutliersOnEachSide == 0) {
+    const float range = max - min;
+    if (!isfinite(range)) {
+        return AVIF_RESULT_INVALID_ARGUMENT;
+    }
+    if (range <= (bucketSize * 2) || maxOutliersOnEachSide == 0) {
         return AVIF_RESULT_OK;
     }
 
     const int maxNumBuckets = 10000;
-    const int numBuckets = AVIF_MIN((int)ceilf((max - min) / bucketSize), maxNumBuckets);
+    const float numBucketsF = ceilf(range / bucketSize);
+    const int numBuckets = (numBucketsF >= (float)maxNumBuckets) ? maxNumBuckets : AVIF_MAX((int)numBucketsF, 1);
     int * histogram = avifCalloc(numBuckets, sizeof(int));
     if (histogram == NULL) {
         return AVIF_RESULT_OUT_OF_MEMORY;
@@ -587,11 +604,11 @@ avifResult avifRGBImageComputeGainMap(const avifRGBImage * baseRgbImage,
     avifResult res = AVIF_RESULT_OK;
     // --- After this point, the function should exit with 'goto cleanup' to free allocated resources.
 
-    const size_t numPixels = (size_t)width * height;
-    if (numPixels > SIZE_MAX / sizeof(float)) {
+    if (width == 0 || height == 0 || width > SIZE_MAX / sizeof(float) / height) {
         res = AVIF_RESULT_INVALID_ARGUMENT;
         goto cleanup;
     }
+    const size_t numPixels = (size_t)width * height;
     const size_t gainMapChannelSize = numPixels * sizeof(float);
     const avifBool singleChannel = (gainMap->image->yuvFormat == AVIF_PIXEL_FORMAT_YUV400);
     const int numGainMapChannels = singleChannel ? 1 : 3;
