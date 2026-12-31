@@ -1270,6 +1270,9 @@ static avifResult avifDecoderItemMaxExtent(const avifDecoderItem * item, const a
     uint64_t maxOffset = 0;
     for (uint32_t extentIter = 0; extentIter < item->extents.count; ++extentIter) {
         avifExtent * extent = &item->extents.extent[extentIter];
+        if (extent->size == 0) {
+            continue;
+        }
 
         // Make local copies of extent->offset and extent->size as they might need to be adjusted
         // due to the sample's offset.
@@ -1587,6 +1590,9 @@ static avifResult avifDecoderItemRead(avifDecoderItem * item,
     size_t remainingBytes = totalBytesToRead;
     for (uint32_t extentIter = 0; extentIter < item->extents.count; ++extentIter) {
         avifExtent * extent = &item->extents.extent[extentIter];
+        if (extent->size == 0) {
+            continue;
+        }
 
         size_t bytesToRead = extent->size;
         if (bytesToRead > remainingBytes) {
