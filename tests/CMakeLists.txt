@@ -117,6 +117,7 @@ if(AVIF_GTEST)
         add_avif_gtest(avifminitest)
     endif()
 
+    add_avif_gtest(avifobutest)
     add_avif_gtest(avifopaquetest)
 
     add_avif_gtest_with_data(avifpixitest)
