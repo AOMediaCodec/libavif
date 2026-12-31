@@ -31,6 +31,7 @@ struct YUVBlock
 
 avifBool avifGetRGBColorSpaceInfo(const avifRGBImage * rgb, avifRGBColorSpaceInfo * info)
 {
+    AVIF_CHECK(rgb && info);
     AVIF_CHECK(rgb->depth == 8 || rgb->depth == 10 || rgb->depth == 12 || rgb->depth == 16);
     if (rgb->isFloat) {
         AVIF_CHECK(rgb->depth == 16);
@@ -118,6 +119,7 @@ avifBool avifGetRGBColorSpaceInfo(const avifRGBImage * rgb, avifRGBColorSpaceInf
 
 avifBool avifGetYUVColorSpaceInfo(const avifImage * image, avifYUVColorSpaceInfo * info)
 {
+    AVIF_CHECK(image && info);
     AVIF_CHECK(image->depth == 8 || image->depth == 10 || image->depth == 12 || image->depth == 16);
     AVIF_CHECK(image->yuvFormat >= AVIF_PIXEL_FORMAT_YUV444 && image->yuvFormat < AVIF_PIXEL_FORMAT_COUNT);
     AVIF_CHECK(image->yuvRange == AVIF_RANGE_LIMITED || image->yuvRange == AVIF_RANGE_FULL);
@@ -224,7 +226,7 @@ static int avifYUVColorSpaceInfoUVToUNorm(avifYUVColorSpaceInfo * info, float v)
 
 avifResult avifImageRGBToYUV(avifImage * image, const avifRGBImage * rgb)
 {
-    if (!rgb->pixels || rgb->format == AVIF_RGB_FORMAT_RGB_565) {
+    if (!image || !rgb || !rgb->pixels || rgb->format == AVIF_RGB_FORMAT_RGB_565) {
         return AVIF_RESULT_REFORMAT_FAILED;
     }
 
@@ -677,7 +679,7 @@ static avifResult avifImageYUVAnyToRGBAnySlow(const avifImage * image,
     const size_t aRowBytes = image->alphaRowBytes;
 
     // Various observations and limits
-    const avifBool yuvHasColor = (uPlane && vPlane && (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV400));
+    const avifBool yuvHasColor = (uPlane && vPlane && uRowBytes && vRowBytes && (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV400));
     const avifBool rgbHasColor = !avifRGBFormatIsGray(rgb->format);
     const uint16_t yuvMaxChannel = (uint16_t)state->yuv.maxChannel;
     const float rgbMaxChannelF = state->rgb.maxChannelF;
@@ -685,15 +687,15 @@ static avifResult avifImageYUVAnyToRGBAnySlow(const avifImage * image,
     // If toRGBAlphaMode is active (not no-op), assert that the alpha plane is present. The end of
     // the avifPrepareReformatState() function should ensure this, but this assert makes it clear
     // to clang's analyzer.
-    assert((alphaMultiplyMode == AVIF_ALPHA_MULTIPLY_MODE_NO_OP) || aPlane);
+    assert((alphaMultiplyMode == AVIF_ALPHA_MULTIPLY_MODE_NO_OP) || (aPlane && aRowBytes));
 
     for (uint32_t j = 0; j < image->height; ++j) {
         // uvJ is used only when yuvHasColor is true.
         const uint32_t uvJ = yuvHasColor ? (j >> state->yuv.formatInfo.chromaShiftY) : 0;
         const uint8_t * ptrY8 = &yPlane[j * yRowBytes];
-        const uint8_t * ptrU8 = uPlane ? &uPlane[uvJ * uRowBytes] : NULL;
-        const uint8_t * ptrV8 = vPlane ? &vPlane[uvJ * vRowBytes] : NULL;
-        const uint8_t * ptrA8 = aPlane ? &aPlane[j * aRowBytes] : NULL;
+        const uint8_t * ptrU8 = yuvHasColor ? &uPlane[uvJ * uRowBytes] : NULL;
+        const uint8_t * ptrV8 = yuvHasColor ? &vPlane[uvJ * vRowBytes] : NULL;
+        const uint8_t * ptrA8 = (aPlane && aRowBytes) ? &aPlane[j * aRowBytes] : NULL;
         const uint16_t * ptrY16 = (const uint16_t *)ptrY8;
         const uint16_t * ptrU16 = (const uint16_t *)ptrU8;
         const uint16_t * ptrV16 = (const uint16_t *)ptrV8;
@@ -1497,8 +1499,8 @@ static avifResult avifImageYUVToRGBImpl(const avifImage * image, avifRGBImage * 
 
         avifResult convertResult = AVIF_RESULT_NOT_IMPLEMENTED;
 
-        const avifBool hasColor =
-            (image->yuvRowBytes[AVIF_CHAN_U] && image->yuvRowBytes[AVIF_CHAN_V] && (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV400));
+        const avifBool hasColor = (image->yuvPlanes[AVIF_CHAN_U] && image->yuvPlanes[AVIF_CHAN_V] && image->yuvRowBytes[AVIF_CHAN_U] &&
+                                   image->yuvRowBytes[AVIF_CHAN_V] && (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV400));
 
         if (!avifRGBFormatIsGray(rgb->format) &&
             (!hasColor || (image->yuvFormat == AVIF_PIXEL_FORMAT_YUV444) ||
@@ -1511,7 +1513,7 @@ static avifResult avifImageYUVToRGBImpl(const avifImage * image, avifRGBImage * 
             //   if we can't do alpha (un)multiply as a separated post step (destination format doesn't have alpha).
 
             if (state->yuv.mode == AVIF_REFORMAT_MODE_IDENTITY) {
-                if ((image->depth == 8) && (rgb->depth == 8) && (image->yuvFormat == AVIF_PIXEL_FORMAT_YUV444) &&
+                if (hasColor && (image->depth == 8) && (rgb->depth == 8) && (image->yuvFormat == AVIF_PIXEL_FORMAT_YUV444) &&
                     (image->yuvRange == AVIF_RANGE_FULL)) {
                     convertResult = avifImageIdentity8ToRGB8ColorFullRange(image, rgb, state);
                 }
@@ -1654,7 +1656,7 @@ avifResult avifImageYUVToRGB(const avifImage * image, avifRGBImage * rgb)
 {
     // It is okay for rgb->maxThreads to be equal to zero in order to allow clients to zero initialize the avifRGBImage struct
     // with memset.
-    if (!image->yuvPlanes[AVIF_CHAN_Y] || rgb->maxThreads < 0) {
+    if (!image || !rgb || !image->yuvPlanes[AVIF_CHAN_Y] || !rgb->pixels || rgb->maxThreads < 0) {
         return AVIF_RESULT_REFORMAT_FAILED;
     }
 
@@ -1664,7 +1666,7 @@ avifResult avifImageYUVToRGB(const avifImage * image, avifRGBImage * rgb)
     }
 
     avifAlphaMultiplyMode alphaMultiplyMode = AVIF_ALPHA_MULTIPLY_MODE_NO_OP;
-    if (image->alphaPlane) {
+    if (image->alphaPlane && image->alphaRowBytes) {
         if (!avifRGBFormatHasAlpha(rgb->format) || rgb->ignoreAlpha) {
             // if we are converting some image with alpha into a format without alpha, we should do 'premultiply alpha' before
             // discarding alpha plane. This has the same effect of rendering this image on a black background, which makes sense.
@@ -1688,6 +1690,13 @@ avifResult avifImageYUVToRGB(const avifImage * image, avifRGBImage * rgb)
     if (image->yuvFormat == AVIF_PIXEL_FORMAT_YUV420 && (rgb->chromaUpsampling == AVIF_CHROMA_UPSAMPLING_AUTOMATIC ||
                                                          rgb->chromaUpsampling == AVIF_CHROMA_UPSAMPLING_BEST_QUALITY ||
                                                          rgb->chromaUpsampling == AVIF_CHROMA_UPSAMPLING_BILINEAR)) {
+        jobs = 1;
+    }
+
+    // Missing chroma planes on non-monochrome images fall back to monochrome conversion.
+    // Force single-threaded execution so avifImageSetViewRect() does not offset NULL chroma
+    // planes if stale yuvRowBytes are present.
+    if (image->yuvFormat != AVIF_PIXEL_FORMAT_YUV400 && (!image->yuvPlanes[AVIF_CHAN_U] || !image->yuvPlanes[AVIF_CHAN_V])) {
         jobs = 1;
     }
 
@@ -1761,9 +1770,16 @@ avifResult avifImageYUVToRGB(const avifImage * image, avifRGBImage * rgb)
 // ) / (MAXLIMITEDY - MINLIMITEDY)          | divide by denominator of ratio
 // AVIF_CLAMP(v, 0, FULLY)                  | clamp to full range
 // -----------------------------------------
-#define LIMITED_TO_FULL(MINLIMITEDY, MAXLIMITEDY, FULLY)                                                 \
-    v = (((v - MINLIMITEDY) * FULLY) + ((MAXLIMITEDY - MINLIMITEDY) / 2)) / (MAXLIMITEDY - MINLIMITEDY); \
-    v = AVIF_CLAMP(v, 0, FULLY)
+#define LIMITED_TO_FULL(MINLIMITEDY, MAXLIMITEDY, FULLY)                                                                     \
+    do {                                                                                                                     \
+        if (v <= (MINLIMITEDY)) {                                                                                            \
+            v = 0;                                                                                                           \
+        } else if (v >= (MAXLIMITEDY)) {                                                                                     \
+            v = (FULLY);                                                                                                     \
+        } else {                                                                                                             \
+            v = (((v - (MINLIMITEDY)) * (FULLY)) + (((MAXLIMITEDY) - (MINLIMITEDY)) / 2)) / ((MAXLIMITEDY) - (MINLIMITEDY)); \
+        }                                                                                                                    \
+    } while (0)
 
 // Full -> Limited
 // Plan: multiply by ratio of LIMITEDSIZE/FULLSIZE (rounding), then add limited offset, then clamp.
@@ -1775,9 +1791,16 @@ avifResult avifImageYUVToRGB(const avifImage * image, avifRGBImage * rgb)
 // ) + MINLIMITEDY                          | add limited offset
 //  AVIF_CLAMP(v, MINLIMITEDY, MAXLIMITEDY) | clamp to limited range
 // -----------------------------------------
-#define FULL_TO_LIMITED(MINLIMITEDY, MAXLIMITEDY, FULLY)                           \
-    v = (((v * (MAXLIMITEDY - MINLIMITEDY)) + (FULLY / 2)) / FULLY) + MINLIMITEDY; \
-    v = AVIF_CLAMP(v, MINLIMITEDY, MAXLIMITEDY)
+#define FULL_TO_LIMITED(MINLIMITEDY, MAXLIMITEDY, FULLY)                                             \
+    do {                                                                                             \
+        if (v <= 0) {                                                                                \
+            v = (MINLIMITEDY);                                                                       \
+        } else if (v >= (FULLY)) {                                                                   \
+            v = (MAXLIMITEDY);                                                                       \
+        } else {                                                                                     \
+            v = (((v * ((MAXLIMITEDY) - (MINLIMITEDY))) + ((FULLY) / 2)) / (FULLY)) + (MINLIMITEDY); \
+        }                                                                                            \
+    } while (0)
 
 int avifLimitedToFullY(uint32_t depth, int v)
 {
@@ -1864,6 +1887,26 @@ void avifGetRGBAPixel(const avifRGBImage * src, uint32_t x, uint32_t y, const av
     assert(src->format != AVIF_RGB_FORMAT_RGB_565 || src->depth == 8);
 
     const uint8_t * const srcPixel = &src->pixels[(size_t)y * src->rowBytes + (size_t)x * info->pixelBytes];
+    if (avifRGBFormatIsGray(src->format)) {
+        float gray;
+        if (info->channelBytes > 1) {
+            const uint16_t rawGray = *((const uint16_t *)(&srcPixel[info->offsetBytesGray]));
+            gray = src->isFloat ? avifF16ToFloat(rawGray) : (rawGray / info->maxChannelF);
+            if (avifRGBFormatHasAlpha(src->format)) {
+                const uint16_t rawA = *((const uint16_t *)(&srcPixel[info->offsetBytesA]));
+                rgbaPixel[3] = src->isFloat ? avifF16ToFloat(rawA) : (rawA / info->maxChannelF);
+            } else {
+                rgbaPixel[3] = 1.0f;
+            }
+        } else {
+            gray = srcPixel[info->offsetBytesGray] / info->maxChannelF;
+            rgbaPixel[3] = avifRGBFormatHasAlpha(src->format) ? (srcPixel[info->offsetBytesA] / info->maxChannelF) : 1.0f;
+        }
+        rgbaPixel[0] = gray;
+        rgbaPixel[1] = gray;
+        rgbaPixel[2] = gray;
+        return;
+    }
     if (info->channelBytes > 1) {
         uint16_t r = *((const uint16_t *)(&srcPixel[info->offsetBytesR]));
         uint16_t g = *((const uint16_t *)(&srcPixel[info->offsetBytesG]));
@@ -1907,6 +1950,36 @@ void avifSetRGBAPixel(const avifRGBImage * dst, uint32_t x, uint32_t y, const av
     assert(rgbaPixel[2] >= 0.0f && rgbaPixel[2] <= 1.0f);
 
     uint8_t * const dstPixel = &dst->pixels[(size_t)y * dst->rowBytes + (size_t)x * info->pixelBytes];
+    if (avifRGBFormatIsGray(dst->format)) {
+        const float gray = (rgbaPixel[0] == rgbaPixel[1] && rgbaPixel[1] == rgbaPixel[2])
+                               ? rgbaPixel[0]
+                               : (0.2126f * rgbaPixel[0] + 0.7152f * rgbaPixel[1] + 0.0722f * rgbaPixel[2]);
+        uint8_t * const ptrGray = &dstPixel[info->offsetBytesGray];
+        uint8_t * const ptrA = avifRGBFormatHasAlpha(dst->format) ? &dstPixel[info->offsetBytesA] : NULL;
+        if (dst->depth > 8) {
+            if (dst->isFloat) {
+                *((uint16_t *)ptrGray) = avifFloatToF16(gray);
+                if (ptrA) {
+                    *((uint16_t *)ptrA) = avifFloatToF16(rgbaPixel[3]);
+                }
+            } else {
+                const float clampedGray = (gray > 0.0f) ? ((gray < 1.0f) ? gray : 1.0f) : 0.0f;
+                *((uint16_t *)ptrGray) = (uint16_t)(0.5f + (clampedGray * info->maxChannelF));
+                if (ptrA) {
+                    const float clampedA = (rgbaPixel[3] > 0.0f) ? ((rgbaPixel[3] < 1.0f) ? rgbaPixel[3] : 1.0f) : 0.0f;
+                    *((uint16_t *)ptrA) = (uint16_t)(0.5f + (clampedA * info->maxChannelF));
+                }
+            }
+        } else {
+            const float clampedGray = (gray > 0.0f) ? ((gray < 1.0f) ? gray : 1.0f) : 0.0f;
+            *ptrGray = (uint8_t)(0.5f + (clampedGray * info->maxChannelF));
+            if (ptrA) {
+                const float clampedA = (rgbaPixel[3] > 0.0f) ? ((rgbaPixel[3] < 1.0f) ? rgbaPixel[3] : 1.0f) : 0.0f;
+                *ptrA = (uint8_t)(0.5f + (clampedA * info->maxChannelF));
+            }
+        }
+        return;
+    }
 
     uint8_t * const ptrR = &dstPixel[info->offsetBytesR];
     uint8_t * const ptrG = &dstPixel[info->offsetBytesG];

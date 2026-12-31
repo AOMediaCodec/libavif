@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: BSD-2-Clause
 
 #include <algorithm>
+#include <climits>
 #include <cstring>
 #include <tuple>
 
@@ -129,6 +130,94 @@ INSTANTIATE_TEST_SUITE_P(
     testing::Combine(testing::Values(AVIF_RANGE_LIMITED, AVIF_RANGE_FULL),
                      testing::Values(InputType::kStillImage, InputType::kGrid,
                                      InputType::kAnimation)));
+
+TEST(RangeConversionTest, InRangeAndBoundaryValues) {
+  struct DepthSpec {
+    uint32_t depth;
+    int min_limited;
+    int max_limited_y;
+    int max_limited_uv;
+    int full_max;
+  };
+  const DepthSpec kSpecs[] = {
+      {8, 16, 235, 240, 255},
+      {10, 64, 940, 960, 1023},
+      {12, 256, 3760, 3840, 4095},
+  };
+  for (const DepthSpec& spec : kSpecs) {
+    for (int v = -16; v <= spec.full_max + 16; ++v) {
+      const int64_t expected_l2f_y = std::max<int64_t>(
+          0, std::min<int64_t>(
+                 spec.full_max,
+                 ((static_cast<int64_t>(v) - spec.min_limited) * spec.full_max +
+                  (spec.max_limited_y - spec.min_limited) / 2) /
+                     (spec.max_limited_y - spec.min_limited)));
+      const int64_t expected_l2f_uv = std::max<int64_t>(
+          0, std::min<int64_t>(
+                 spec.full_max,
+                 ((static_cast<int64_t>(v) - spec.min_limited) * spec.full_max +
+                  (spec.max_limited_uv - spec.min_limited) / 2) /
+                     (spec.max_limited_uv - spec.min_limited)));
+      const int64_t expected_f2l_y = std::max<int64_t>(
+          spec.min_limited,
+          std::min<int64_t>(spec.max_limited_y,
+                            (static_cast<int64_t>(v) *
+                                 (spec.max_limited_y - spec.min_limited) +
+                             spec.full_max / 2) /
+                                    spec.full_max +
+                                spec.min_limited));
+      const int64_t expected_f2l_uv = std::max<int64_t>(
+          spec.min_limited,
+          std::min<int64_t>(spec.max_limited_uv,
+                            (static_cast<int64_t>(v) *
+                                 (spec.max_limited_uv - spec.min_limited) +
+                             spec.full_max / 2) /
+                                    spec.full_max +
+                                spec.min_limited));
+
+      EXPECT_EQ(avifLimitedToFullY(spec.depth, v), expected_l2f_y);
+      EXPECT_EQ(avifLimitedToFullUV(spec.depth, v), expected_l2f_uv);
+      EXPECT_EQ(avifFullToLimitedY(spec.depth, v), expected_f2l_y);
+      EXPECT_EQ(avifFullToLimitedUV(spec.depth, v), expected_f2l_uv);
+    }
+  }
+  // Unsupported depths pass the value through unchanged.
+  EXPECT_EQ(avifLimitedToFullY(16, 12345), 12345);
+  EXPECT_EQ(avifLimitedToFullUV(16, 12345), 12345);
+  EXPECT_EQ(avifFullToLimitedY(16, 12345), 12345);
+  EXPECT_EQ(avifFullToLimitedUV(16, 12345), 12345);
+}
+
+TEST(RangeConversionTest, ExtremeInputsSaturateWithoutOverflow) {
+  struct DepthSpec {
+    uint32_t depth;
+    int min_limited;
+    int max_limited_y;
+    int max_limited_uv;
+    int full_max;
+  };
+  const DepthSpec kSpecs[] = {
+      {8, 16, 235, 240, 255},
+      {10, 64, 940, 960, 1023},
+      {12, 256, 3760, 3840, 4095},
+  };
+  const int kExtremeLow[] = {INT_MIN, INT_MIN + 1, -10000000, -1};
+  const int kExtremeHigh[] = {600000, 700000, 10000000, INT_MAX - 1, INT_MAX};
+  for (const DepthSpec& spec : kSpecs) {
+    for (int v : kExtremeLow) {
+      EXPECT_EQ(avifLimitedToFullY(spec.depth, v), 0);
+      EXPECT_EQ(avifLimitedToFullUV(spec.depth, v), 0);
+      EXPECT_EQ(avifFullToLimitedY(spec.depth, v), spec.min_limited);
+      EXPECT_EQ(avifFullToLimitedUV(spec.depth, v), spec.min_limited);
+    }
+    for (int v : kExtremeHigh) {
+      EXPECT_EQ(avifLimitedToFullY(spec.depth, v), spec.full_max);
+      EXPECT_EQ(avifLimitedToFullUV(spec.depth, v), spec.full_max);
+      EXPECT_EQ(avifFullToLimitedY(spec.depth, v), spec.max_limited_y);
+      EXPECT_EQ(avifFullToLimitedUV(spec.depth, v), spec.max_limited_uv);
+    }
+  }
+}
 
 }  // namespace
 }  // namespace avif
