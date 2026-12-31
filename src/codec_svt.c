@@ -87,6 +87,7 @@ static avifResult svtCodecEncodeImage(avifCodec * codec,
     avifResult result = AVIF_RESULT_UNKNOWN_ERROR;
     EbColorFormat color_format = EB_YUV420;
     uint8_t * uvPlanes = NULL; // 4:2:0 U and V placeholder for alpha because SVT-AV1 does not support 4:0:0.
+    EbComponentType * svt_encoder = NULL;
     EbBufferHeaderType * input_buffer = NULL;
     EbErrorType res = EB_ErrorNone;
 
@@ -140,11 +141,12 @@ static avifResult svtCodecEncodeImage(avifCodec * codec,
         memset(svt_config, 0, sizeof(EbSvtAv1EncConfiguration));
 
 #if SVT_AV1_CHECK_VERSION(3, 0, 0)
-        res = svt_av1_enc_init_handle(&codec->internal->svt_encoder, svt_config);
+        res = svt_av1_enc_init_handle(&svt_encoder, svt_config);
 #else
-        res = svt_av1_enc_init_handle(&codec->internal->svt_encoder, NULL, svt_config);
+        res = svt_av1_enc_init_handle(&svt_encoder, NULL, svt_config);
 #endif
         if (res != EB_ErrorNone) {
+            svt_encoder = NULL;
             goto cleanup;
         }
         svt_config->encoder_color_format = color_format;
@@ -254,15 +256,19 @@ static avifResult svtCodecEncodeImage(avifCodec * codec,
         svt_config->avif = (addImageFlags & AVIF_ADD_IMAGE_FLAG_SINGLE) != 0;
 #endif
 
-        res = svt_av1_enc_set_parameter(codec->internal->svt_encoder, svt_config);
-        if (res == EB_ErrorBadParameter) {
-            goto cleanup;
-        }
-
-        res = svt_av1_enc_init(codec->internal->svt_encoder);
+        res = svt_av1_enc_set_parameter(svt_encoder, svt_config);
         if (res != EB_ErrorNone) {
             goto cleanup;
         }
+
+        res = svt_av1_enc_init(svt_encoder);
+        if (res != EB_ErrorNone) {
+            svt_av1_enc_deinit(svt_encoder);
+            goto cleanup;
+        }
+
+        codec->internal->svt_encoder = svt_encoder;
+        svt_encoder = NULL;
     }
 
     if (!allocate_svt_buffers(&input_buffer)) {
@@ -347,6 +353,9 @@ static avifResult svtCodecEncodeImage(avifCodec * codec,
 
     result = dequeue_frame(codec, output, AVIF_FALSE);
 cleanup:
+    if (svt_encoder) {
+        svt_av1_enc_deinit_handle(svt_encoder);
+    }
     if (uvPlanes) {
         avifFree(uvPlanes);
     }
@@ -361,6 +370,10 @@ cleanup:
 
 AVIF_NODISCARD static avifBool svtCodecEncodeFinish(avifCodec * codec, avifCodecEncodeOutput * output)
 {
+    if (!codec->internal->svt_encoder) {
+        return AVIF_FALSE;
+    }
+
     EbErrorType ret = EB_ErrorNone;
 
     EbBufferHeaderType input_buffer;
