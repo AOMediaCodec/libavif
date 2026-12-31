@@ -5,6 +5,7 @@
 #include <limits>
 
 #include "avif/avif.h"
+#include "avif/internal.h"
 #include "aviftest_helpers.h"
 #include "gtest/gtest.h"
 
@@ -47,6 +48,21 @@ TEST(AvifImageTest, WriteImage) {
   testutil::FillImageGradient(image.get());
   ASSERT_TRUE(testutil::WriteImage(
       image.get(), (testing::TempDir() + "/avifimagetest.png").c_str()));
+}
+
+TEST(AvifImageTest, PlaneDimensionsUint32Max) {
+  ImagePtr image(avifImageCreate(std::numeric_limits<uint32_t>::max(),
+                                 std::numeric_limits<uint32_t>::max(),
+                                 /*depth=*/8, AVIF_PIXEL_FORMAT_YUV420));
+  ASSERT_NE(image, nullptr);
+  EXPECT_EQ(avifImagePlaneWidth(image.get(), AVIF_CHAN_U), uint32_t{1} << 31);
+  EXPECT_EQ(avifImagePlaneHeight(image.get(), AVIF_CHAN_U), uint32_t{1} << 31);
+  EXPECT_FALSE(avifDimensionsTooLarge(/*width=*/1, /*height=*/0,
+                                      /*imageSizeLimit=*/100,
+                                      /*imageDimensionLimit=*/100));
+  DecoderPtr decoder(avifDecoderCreate());
+  ASSERT_NE(decoder, nullptr);
+  EXPECT_EQ(avifDecoderDecodedRowCount(decoder.get()), uint32_t{0});
 }
 
 }  // namespace

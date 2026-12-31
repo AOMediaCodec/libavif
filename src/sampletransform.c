@@ -15,23 +15,24 @@ avifBool avifSampleTransformExpressionIsValid(const avifSampleTransformExpressio
     uint32_t stackSize = 0;
     for (uint32_t t = 0; t < tokens->count; ++t) {
         const avifSampleTransformToken * token = &tokens->tokens[t];
-        AVIF_CHECK(token->type < AVIF_SAMPLE_TRANSFORM_RESERVED);
-        if (token->type == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX) {
+        if (token->type == AVIF_SAMPLE_TRANSFORM_CONSTANT) {
+            ++stackSize;
+        } else if (token->type == AVIF_SAMPLE_TRANSFORM_INPUT_IMAGE_ITEM_INDEX) {
             // inputImageItemIndex is 1-based.
             AVIF_CHECK(token->inputImageItemIndex != 0);
             AVIF_CHECK(token->inputImageItemIndex <= numInputImageItems);
-        }
-        if (token->type < AVIF_SAMPLE_TRANSFORM_FIRST_UNARY_OPERATOR) {
-            // Likely an operand.
             ++stackSize;
-        } else if (token->type < AVIF_SAMPLE_TRANSFORM_FIRST_BINARY_OPERATOR) {
-            // Likely a unary operator.
+        } else if (token->type >= AVIF_SAMPLE_TRANSFORM_FIRST_UNARY_OPERATOR &&
+                   token->type <= AVIF_SAMPLE_TRANSFORM_LAST_UNARY_OPERATOR) {
+            // Unary operator: pop one and push one.
             AVIF_CHECK(stackSize >= 1);
-            // Pop one and push one.
-        } else {
-            // Likely a binary operator.
+        } else if (token->type >= AVIF_SAMPLE_TRANSFORM_FIRST_BINARY_OPERATOR &&
+                   token->type <= AVIF_SAMPLE_TRANSFORM_LAST_BINARY_OPERATOR) {
+            // Binary operator: pop two and push one.
             AVIF_CHECK(stackSize >= 2);
-            --stackSize; // Pop two and push one.
+            --stackSize;
+        } else {
+            return AVIF_FALSE;
         }
     }
     AVIF_CHECK(stackSize == 1);

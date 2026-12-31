@@ -201,6 +201,22 @@ TEST(StreamTest, WriteBitsLimit) {
   EXPECT_EQ(avifRWStreamWriteBits(&rw_stream, 7, 3), AVIF_RESULT_OK);
   EXPECT_EQ(avifRWStreamWriteBits(&rw_stream, 8, 3),
             AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(avifRWStreamWriteBits(&rw_stream, 0, 33),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(avifRWStreamWriteBits(&rw_stream, 1, 64),
+            AVIF_RESULT_INVALID_ARGUMENT);
+}
+
+TEST(StreamTest, SkipBitsOverflow) {
+  const uint8_t data[4] = {};
+  avifROData ro_data = {data, sizeof(data)};
+  avifDiagnostics diag;
+  avifDiagnosticsClearError(&diag);
+  avifROStream ro_stream;
+  avifROStreamStart(&ro_stream, &ro_data, &diag, "diagContext");
+  EXPECT_FALSE(avifROStreamSkipBits(&ro_stream, SIZE_MAX));
+  EXPECT_FALSE(avifROStreamSkipBits(&ro_stream, SIZE_MAX - 6));
+  EXPECT_EQ(avifROStreamOffset(&ro_stream), size_t{0});
 }
 
 // Test the overflow checks in the makeRoom() function in src/stream.c.

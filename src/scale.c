@@ -70,14 +70,21 @@ avifResult avifImageScaleWithLimit(avifImage * image,
     avifResult result = AVIF_RESULT_OK;
     if (srcYUVPlanes[0] || srcAlphaPlane) {
         // A simple conservative check to avoid integer overflows in libyuv's ScalePlane() and
-        // ScalePlane_12() functions.
-        if (srcWidth > 16384) {
+        // ScalePlane_12() functions, whose width, height, and stride parameters are signed ints.
+        if (srcWidth > 16384 || dstWidth > INT_MAX) {
             avifDiagnosticsPrintf(diag, "avifImageScaleWithLimit requested invalid width scale for libyuv [%u -> %u]", srcWidth, dstWidth);
             result = AVIF_RESULT_NOT_IMPLEMENTED;
             goto cleanup;
         }
-        if (srcHeight > 16384) {
+        if (srcHeight > 16384 || dstHeight > INT_MAX) {
             avifDiagnosticsPrintf(diag, "avifImageScaleWithLimit requested invalid height scale for libyuv [%u -> %u]", srcHeight, dstHeight);
+            result = AVIF_RESULT_NOT_IMPLEMENTED;
+            goto cleanup;
+        }
+        if ((srcYUVPlanes[0] && (srcYUVRowBytes[AVIF_CHAN_Y] > INT_MAX || srcYUVRowBytes[AVIF_CHAN_U] > INT_MAX ||
+                                 srcYUVRowBytes[AVIF_CHAN_V] > INT_MAX)) ||
+            (srcAlphaPlane && srcAlphaRowBytes > INT_MAX)) {
+            avifDiagnosticsPrintf(diag, "avifImageScaleWithLimit requested invalid source stride for libyuv");
             result = AVIF_RESULT_NOT_IMPLEMENTED;
             goto cleanup;
         }
