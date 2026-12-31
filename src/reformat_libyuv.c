@@ -63,8 +63,9 @@ unsigned int avifLibYUVVersion(void)
 //--------------------------------------------------------------------------------------------------
 // libyuv API availability management
 
-// These defines are used to create a NULL reference to libyuv functions that
-// did not exist prior to a particular version of libyuv.
+// These defines are used to create a NULL reference to libyuv functions (or
+// their avif-prefixed C wrappers below) that did not exist prior to a
+// particular version of libyuv.
 // Versions prior to 1755 are considered too old and not used (see CMakeLists.txt).
 #if LIBYUV_VERSION < 1902
 // RAWToJ444 was added in libyuv version 1902.
@@ -79,48 +80,48 @@ unsigned int avifLibYUVVersion(void)
 // Note: Between the following two commits, libyuv version jumped from 1841 to 1844, down to 1843,
 // and back to 1844. See https://chromium-review.googlesource.com/c/libyuv/libyuv/+/3906082 and
 // https://chromium-review.googlesource.com/c/libyuv/libyuv/+/3906091.
-#define I444ToRGB24Matrix NULL
-#define I422ToRGB24MatrixFilter NULL
+#define avifI444ToRGB24Matrix NULL
+#define avifI422ToRGB24MatrixFilter NULL
 #endif
 #if LIBYUV_VERSION < 1841
 // I420ToRGB24MatrixFilter() was added in libyuv version 1841.
 // See https://chromium-review.googlesource.com/c/libyuv/libyuv/+/3900298.
-#define I420ToRGB24MatrixFilter NULL
+#define avifI420ToRGB24MatrixFilter NULL
 #endif
 #if LIBYUV_VERSION < 1840
 #define ABGRToJ400 NULL
 #endif
 #if LIBYUV_VERSION < 1838
-#define I422ToRGB565Matrix NULL
+#define avifI422ToRGB565Matrix NULL
 #endif
 #if LIBYUV_VERSION < 1813
-#define I422ToARGBMatrixFilter NULL
-#define I420ToARGBMatrixFilter NULL
-#define I210ToARGBMatrixFilter NULL
-#define I010ToARGBMatrixFilter NULL
-#define I420AlphaToARGBMatrixFilter NULL
-#define I422AlphaToARGBMatrixFilter NULL
-#define I010AlphaToARGBMatrixFilter NULL
-#define I210AlphaToARGBMatrixFilter NULL
+#define avifI422ToARGBMatrixFilter NULL
+#define avifI420ToARGBMatrixFilter NULL
+#define avifI210ToARGBMatrixFilter NULL
+#define avifI010ToARGBMatrixFilter NULL
+#define avifI420AlphaToARGBMatrixFilter NULL
+#define avifI422AlphaToARGBMatrixFilter NULL
+#define avifI010AlphaToARGBMatrixFilter NULL
+#define avifI210AlphaToARGBMatrixFilter NULL
 #endif
 #if LIBYUV_VERSION < 1782
 #define RAWToJ420 NULL
 #endif
 #if LIBYUV_VERSION < 1781
-#define I012ToARGBMatrix NULL
+#define avifI012ToARGBMatrix NULL
 #endif
 #if LIBYUV_VERSION < 1780
-#define I410ToARGBMatrix NULL
-#define I410AlphaToARGBMatrix NULL
-#define I210AlphaToARGBMatrix NULL
-#define I010AlphaToARGBMatrix NULL
+#define avifI410ToARGBMatrix NULL
+#define avifI410AlphaToARGBMatrix NULL
+#define avifI210AlphaToARGBMatrix NULL
+#define avifI010AlphaToARGBMatrix NULL
 #endif
 #if LIBYUV_VERSION < 1771
-#define I422AlphaToARGBMatrix NULL
-#define I444AlphaToARGBMatrix NULL
+#define avifI422AlphaToARGBMatrix NULL
+#define avifI444AlphaToARGBMatrix NULL
 #endif
 #if LIBYUV_VERSION < 1756
-#define I400ToARGBMatrix NULL
+#define avifI400ToARGBMatrix NULL
 #endif
 
 // Two-step replacement for the conversions to 8-bit BT.601 YUV which are missing from libyuv.
@@ -527,8 +528,9 @@ static avifBool nearestNeighborFilterAllowed(int chromaUpsampling)
 // libyuv is compiled as C++ and declares struct YuvConstants and enum FilterMode in namespace libyuv, whereas this C file sees
 // them in the global namespace. Taking the address of libyuv *Matrix* functions directly in the lookup tables below causes
 // function-pointer signature mismatches under Clang's -fsanitize=cfi-icall, -fsanitize=kcfi (including static link-time errors),
-// and -fsanitize=function. Wrap each available libyuv function in a static C helper so indirect calls stay in C and calls into
-// libyuv are direct. Functions unavailable in older libyuv versions are already #defined to NULL above and skipped via #ifndef.
+// and -fsanitize=function. Wrap each available libyuv function in a static C helper (avif<Func>) so indirect calls stay in C and
+// calls into libyuv are direct. Wrappers for functions unavailable in older libyuv versions are already #defined to NULL above
+// and skipped via #ifndef.
 #define AVIF_DEFINE_YUV400_TO_RGB_MATRIX_WRAPPER(F)                                                                 \
     static int avif##F(const uint8_t * y, int sy, uint8_t * d, int sd, const struct YuvConstants * m, int w, int h) \
     {                                                                                                               \
@@ -594,105 +596,75 @@ static avifBool nearestNeighborFilterAllowed(int chromaUpsampling)
     }
 
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I420ToRGB24Matrix, uint8_t)
-#define I420ToRGB24Matrix avifI420ToRGB24Matrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I444ToARGBMatrix, uint8_t)
-#define I444ToARGBMatrix avifI444ToARGBMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I422ToARGBMatrix, uint8_t)
-#define I422ToARGBMatrix avifI422ToARGBMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I420ToARGBMatrix, uint8_t)
-#define I420ToARGBMatrix avifI420ToARGBMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I422ToRGBAMatrix, uint8_t)
-#define I422ToRGBAMatrix avifI422ToRGBAMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I420ToRGBAMatrix, uint8_t)
-#define I420ToRGBAMatrix avifI420ToRGBAMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I420ToRGB565Matrix, uint8_t)
-#define I420ToRGB565Matrix avifI420ToRGB565Matrix
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I420AlphaToARGBMatrix, uint8_t)
-#define I420AlphaToARGBMatrix avifI420AlphaToARGBMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I210ToARGBMatrix, uint16_t)
-#define I210ToARGBMatrix avifI210ToARGBMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I010ToARGBMatrix, uint16_t)
-#define I010ToARGBMatrix avifI010ToARGBMatrix
 
-#ifndef I400ToARGBMatrix
+#ifndef avifI400ToARGBMatrix
 AVIF_DEFINE_YUV400_TO_RGB_MATRIX_WRAPPER(I400ToARGBMatrix)
-#define I400ToARGBMatrix avifI400ToARGBMatrix
 #endif
-#ifndef I444ToRGB24Matrix
+#ifndef avifI444ToRGB24Matrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I444ToRGB24Matrix, uint8_t)
-#define I444ToRGB24Matrix avifI444ToRGB24Matrix
 #endif
-#ifndef I422ToRGB565Matrix
+#ifndef avifI422ToRGB565Matrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I422ToRGB565Matrix, uint8_t)
-#define I422ToRGB565Matrix avifI422ToRGB565Matrix
 #endif
-#ifndef I444AlphaToARGBMatrix
+#ifndef avifI444AlphaToARGBMatrix
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I444AlphaToARGBMatrix, uint8_t)
-#define I444AlphaToARGBMatrix avifI444AlphaToARGBMatrix
 #endif
-#ifndef I422AlphaToARGBMatrix
+#ifndef avifI422AlphaToARGBMatrix
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I422AlphaToARGBMatrix, uint8_t)
-#define I422AlphaToARGBMatrix avifI422AlphaToARGBMatrix
 #endif
-#ifndef I422ToRGB24MatrixFilter
+#ifndef avifI422ToRGB24MatrixFilter
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I422ToRGB24MatrixFilter, uint8_t)
-#define I422ToRGB24MatrixFilter avifI422ToRGB24MatrixFilter
 #endif
-#ifndef I420ToRGB24MatrixFilter
+#ifndef avifI420ToRGB24MatrixFilter
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I420ToRGB24MatrixFilter, uint8_t)
-#define I420ToRGB24MatrixFilter avifI420ToRGB24MatrixFilter
 #endif
-#ifndef I422ToARGBMatrixFilter
+#ifndef avifI422ToARGBMatrixFilter
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I422ToARGBMatrixFilter, uint8_t)
-#define I422ToARGBMatrixFilter avifI422ToARGBMatrixFilter
 #endif
-#ifndef I420ToARGBMatrixFilter
+#ifndef avifI420ToARGBMatrixFilter
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I420ToARGBMatrixFilter, uint8_t)
-#define I420ToARGBMatrixFilter avifI420ToARGBMatrixFilter
 #endif
-#ifndef I422AlphaToARGBMatrixFilter
+#ifndef avifI422AlphaToARGBMatrixFilter
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(I422AlphaToARGBMatrixFilter, uint8_t)
-#define I422AlphaToARGBMatrixFilter avifI422AlphaToARGBMatrixFilter
 #endif
-#ifndef I420AlphaToARGBMatrixFilter
+#ifndef avifI420AlphaToARGBMatrixFilter
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(I420AlphaToARGBMatrixFilter, uint8_t)
-#define I420AlphaToARGBMatrixFilter avifI420AlphaToARGBMatrixFilter
 #endif
-#ifndef I410ToARGBMatrix
+#ifndef avifI410ToARGBMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I410ToARGBMatrix, uint16_t)
-#define I410ToARGBMatrix avifI410ToARGBMatrix
 #endif
-#ifndef I012ToARGBMatrix
+#ifndef avifI012ToARGBMatrix
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_WRAPPER(I012ToARGBMatrix, uint16_t)
-#define I012ToARGBMatrix avifI012ToARGBMatrix
 #endif
-#ifndef I410AlphaToARGBMatrix
+#ifndef avifI410AlphaToARGBMatrix
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I410AlphaToARGBMatrix, uint16_t)
-#define I410AlphaToARGBMatrix avifI410AlphaToARGBMatrix
 #endif
-#ifndef I210AlphaToARGBMatrix
+#ifndef avifI210AlphaToARGBMatrix
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I210AlphaToARGBMatrix, uint16_t)
-#define I210AlphaToARGBMatrix avifI210AlphaToARGBMatrix
 #endif
-#ifndef I010AlphaToARGBMatrix
+#ifndef avifI010AlphaToARGBMatrix
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_WRAPPER(I010AlphaToARGBMatrix, uint16_t)
-#define I010AlphaToARGBMatrix avifI010AlphaToARGBMatrix
 #endif
-#ifndef I210ToARGBMatrixFilter
+#ifndef avifI210ToARGBMatrixFilter
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I210ToARGBMatrixFilter, uint16_t)
-#define I210ToARGBMatrixFilter avifI210ToARGBMatrixFilter
 #endif
-#ifndef I010ToARGBMatrixFilter
+#ifndef avifI010ToARGBMatrixFilter
 AVIF_DEFINE_YUV_TO_RGB_MATRIX_FILTER_WRAPPER(I010ToARGBMatrixFilter, uint16_t)
-#define I010ToARGBMatrixFilter avifI010ToARGBMatrixFilter
 #endif
-#ifndef I210AlphaToARGBMatrixFilter
+#ifndef avifI210AlphaToARGBMatrixFilter
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(I210AlphaToARGBMatrixFilter, uint16_t)
-#define I210AlphaToARGBMatrixFilter avifI210AlphaToARGBMatrixFilter
 #endif
-#ifndef I010AlphaToARGBMatrixFilter
+#ifndef avifI010AlphaToARGBMatrixFilter
 AVIF_DEFINE_YUVA_TO_RGB_MATRIX_FILTER_WRAPPER(I010AlphaToARGBMatrixFilter, uint16_t)
-#define I010AlphaToARGBMatrixFilter avifI010AlphaToARGBMatrixFilter
 #endif
 
 #undef AVIF_DEFINE_YUV400_TO_RGB_MATRIX_WRAPPER
@@ -712,76 +684,76 @@ static avifBool getLibYUVConversionFunction(avifPixelFormat yuvFormat,
 {
     // Lookup table for 8-bit YUV400 to 8-bit RGB Matrix.
     static const YUV400ToRGBMatrix lutYuv400ToRgbMatrix[AVIF_RGB_FORMAT_COUNT] = {
-        //                // AVIF_RGB_FORMAT_
-        NULL,             // RGB
-        I400ToARGBMatrix, // RGBA
-        NULL,             // ARGB
-        NULL,             // BGR
-        I400ToARGBMatrix, // BGRA
-        NULL,             // ABGR
-        NULL,             // RGB_565
+        //                    // AVIF_RGB_FORMAT_
+        NULL,                 // RGB
+        avifI400ToARGBMatrix, // RGBA
+        NULL,                 // ARGB
+        NULL,                 // BGR
+        avifI400ToARGBMatrix, // BGRA
+        NULL,                 // ABGR
+        NULL,                 // RGB_565
     };
 
     // Lookup table for 8-bit YUV To 8-bit RGB Matrix (with filter).
     static const YUVToRGBMatrixFilter lutYuvToRgbMatrixFilter[AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
-        // { NONE, YUV444, YUV422, YUV420, YUV400 }                           // AVIF_RGB_FORMAT_
-        { NULL, NULL, I422ToRGB24MatrixFilter, I420ToRGB24MatrixFilter, NULL }, // RGB
-        { NULL, NULL, I422ToARGBMatrixFilter, I420ToARGBMatrixFilter, NULL },   // RGBA
-        { NULL, NULL, NULL, NULL, NULL },                                       // ARGB
-        { NULL, NULL, I422ToRGB24MatrixFilter, I420ToRGB24MatrixFilter, NULL }, // BGR
-        { NULL, NULL, I422ToARGBMatrixFilter, I420ToARGBMatrixFilter, NULL },   // BGRA
-        { NULL, NULL, NULL, NULL, NULL },                                       // ABGR
-        { NULL, NULL, NULL, NULL, NULL },                                       // RGB_565
-    };
-
-    // Lookup table for 8-bit YUVA To 8-bit RGB Matrix (with filter).
-    static const YUVAToRGBMatrixFilter lutYuvaToRgbMatrixFilter[AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
-        // { NONE, YUV444, YUV422, YUV420, YUV400 }                           // AVIF_RGB_FORMAT_
-        { NULL, NULL, NULL, NULL, NULL },                                               // RGB
-        { NULL, NULL, I422AlphaToARGBMatrixFilter, I420AlphaToARGBMatrixFilter, NULL }, // RGBA
+        // { NONE, YUV444, YUV422, YUV420, YUV400 }                                     // AVIF_RGB_FORMAT_
+        { NULL, NULL, avifI422ToRGB24MatrixFilter, avifI420ToRGB24MatrixFilter, NULL }, // RGB
+        { NULL, NULL, avifI422ToARGBMatrixFilter, avifI420ToARGBMatrixFilter, NULL },   // RGBA
         { NULL, NULL, NULL, NULL, NULL },                                               // ARGB
-        { NULL, NULL, NULL, NULL, NULL },                                               // BGR
-        { NULL, NULL, I422AlphaToARGBMatrixFilter, I420AlphaToARGBMatrixFilter, NULL }, // BGRA
+        { NULL, NULL, avifI422ToRGB24MatrixFilter, avifI420ToRGB24MatrixFilter, NULL }, // BGR
+        { NULL, NULL, avifI422ToARGBMatrixFilter, avifI420ToARGBMatrixFilter, NULL },   // BGRA
         { NULL, NULL, NULL, NULL, NULL },                                               // ABGR
         { NULL, NULL, NULL, NULL, NULL },                                               // RGB_565
     };
 
+    // Lookup table for 8-bit YUVA To 8-bit RGB Matrix (with filter).
+    static const YUVAToRGBMatrixFilter lutYuvaToRgbMatrixFilter[AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
+        // { NONE, YUV444, YUV422, YUV420, YUV400 }                                             // AVIF_RGB_FORMAT_
+        { NULL, NULL, NULL, NULL, NULL },                                                       // RGB
+        { NULL, NULL, avifI422AlphaToARGBMatrixFilter, avifI420AlphaToARGBMatrixFilter, NULL }, // RGBA
+        { NULL, NULL, NULL, NULL, NULL },                                                       // ARGB
+        { NULL, NULL, NULL, NULL, NULL },                                                       // BGR
+        { NULL, NULL, avifI422AlphaToARGBMatrixFilter, avifI420AlphaToARGBMatrixFilter, NULL }, // BGRA
+        { NULL, NULL, NULL, NULL, NULL },                                                       // ABGR
+        { NULL, NULL, NULL, NULL, NULL },                                                       // RGB_565
+    };
+
     // Lookup table for 8-bit YUV To 8-bit RGB Matrix (4:4:4 or nearest-neighbor filter).
     static const YUVToRGBMatrix lutYuvToRgbMatrix[AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
-        // { NONE, YUV444, YUV422, YUV420, YUV400 }                           // AVIF_RGB_FORMAT_
-        { NULL, I444ToRGB24Matrix, NULL, I420ToRGB24Matrix, NULL },           // RGB
-        { NULL, I444ToARGBMatrix, I422ToARGBMatrix, I420ToARGBMatrix, NULL }, // RGBA
-        { NULL, NULL, I422ToRGBAMatrix, I420ToRGBAMatrix, NULL },             // ARGB
-        { NULL, I444ToRGB24Matrix, NULL, I420ToRGB24Matrix, NULL },           // BGR
-        { NULL, I444ToARGBMatrix, I422ToARGBMatrix, I420ToARGBMatrix, NULL }, // BGRA
-        { NULL, NULL, I422ToRGBAMatrix, I420ToRGBAMatrix, NULL },             // ABGR
-        { NULL, NULL, I422ToRGB565Matrix, I420ToRGB565Matrix, NULL },         // RGB_565
+        // { NONE, YUV444, YUV422, YUV420, YUV400 }                                       // AVIF_RGB_FORMAT_
+        { NULL, avifI444ToRGB24Matrix, NULL, avifI420ToRGB24Matrix, NULL },               // RGB
+        { NULL, avifI444ToARGBMatrix, avifI422ToARGBMatrix, avifI420ToARGBMatrix, NULL }, // RGBA
+        { NULL, NULL, avifI422ToRGBAMatrix, avifI420ToRGBAMatrix, NULL },                 // ARGB
+        { NULL, avifI444ToRGB24Matrix, NULL, avifI420ToRGB24Matrix, NULL },               // BGR
+        { NULL, avifI444ToARGBMatrix, avifI422ToARGBMatrix, avifI420ToARGBMatrix, NULL }, // BGRA
+        { NULL, NULL, avifI422ToRGBAMatrix, avifI420ToRGBAMatrix, NULL },                 // ABGR
+        { NULL, NULL, avifI422ToRGB565Matrix, avifI420ToRGB565Matrix, NULL },             // RGB_565
     };
 
     // Lookup table for 8-bit YUVA To 8-bit RGB Matrix (4:4:4 or nearest-neighbor filter).
     static const YUVAToRGBMatrix lutYuvaToRgbMatrix[AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
-        // { NONE, YUV444, YUV422, YUV420, YUV400 }                           // AVIF_RGB_FORMAT_
-        { NULL, NULL, NULL, NULL, NULL },                                                    // RGB
-        { NULL, I444AlphaToARGBMatrix, I422AlphaToARGBMatrix, I420AlphaToARGBMatrix, NULL }, // RGBA
-        { NULL, NULL, NULL, NULL, NULL },                                                    // ARGB
-        { NULL, NULL, NULL, NULL, NULL },                                                    // BGR
-        { NULL, I444AlphaToARGBMatrix, I422AlphaToARGBMatrix, I420AlphaToARGBMatrix, NULL }, // BGRA
-        { NULL, NULL, NULL, NULL, NULL },                                                    // ABGR
-        { NULL, NULL, NULL, NULL, NULL },                                                    // RGB_565
+        // { NONE, YUV444, YUV422, YUV420, YUV400 }                                                      // AVIF_RGB_FORMAT_
+        { NULL, NULL, NULL, NULL, NULL },                                                                // RGB
+        { NULL, avifI444AlphaToARGBMatrix, avifI422AlphaToARGBMatrix, avifI420AlphaToARGBMatrix, NULL }, // RGBA
+        { NULL, NULL, NULL, NULL, NULL },                                                                // ARGB
+        { NULL, NULL, NULL, NULL, NULL },                                                                // BGR
+        { NULL, avifI444AlphaToARGBMatrix, avifI422AlphaToARGBMatrix, avifI420AlphaToARGBMatrix, NULL }, // BGRA
+        { NULL, NULL, NULL, NULL, NULL },                                                                // ABGR
+        { NULL, NULL, NULL, NULL, NULL },                                                                // RGB_565
     };
 
     // Lookup table for YUV To RGB Matrix (with filter).  First dimension is for the YUV bit depth.
     static const YUVToRGBMatrixFilterHighBitDepth lutYuvToRgbMatrixFilterHighBitDepth[2][AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
         // 10bpc
         {
-            // { NONE, YUV444, YUV422, YUV420, YUV400 }                           // AVIF_RGB_FORMAT_
-            { NULL, NULL, NULL, NULL, NULL },                                     // RGB
-            { NULL, NULL, I210ToARGBMatrixFilter, I010ToARGBMatrixFilter, NULL }, // RGBA
-            { NULL, NULL, NULL, NULL, NULL },                                     // ARGB
-            { NULL, NULL, NULL, NULL, NULL },                                     // BGR
-            { NULL, NULL, I210ToARGBMatrixFilter, I010ToARGBMatrixFilter, NULL }, // BGRA
-            { NULL, NULL, NULL, NULL, NULL },                                     // ABGR
-            { NULL, NULL, NULL, NULL, NULL },                                     // RGB_565
+            // { NONE, YUV444, YUV422, YUV420, YUV400 }                                   // AVIF_RGB_FORMAT_
+            { NULL, NULL, NULL, NULL, NULL },                                             // RGB
+            { NULL, NULL, avifI210ToARGBMatrixFilter, avifI010ToARGBMatrixFilter, NULL }, // RGBA
+            { NULL, NULL, NULL, NULL, NULL },                                             // ARGB
+            { NULL, NULL, NULL, NULL, NULL },                                             // BGR
+            { NULL, NULL, avifI210ToARGBMatrixFilter, avifI010ToARGBMatrixFilter, NULL }, // BGRA
+            { NULL, NULL, NULL, NULL, NULL },                                             // ABGR
+            { NULL, NULL, NULL, NULL, NULL },                                             // RGB_565
         },
         // 12bpc
         {
@@ -800,14 +772,14 @@ static avifBool getLibYUVConversionFunction(avifPixelFormat yuvFormat,
     static const YUVAToRGBMatrixFilterHighBitDepth lutYuvaToRgbMatrixFilterHighBitDepth[2][AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
         // 10bpc
         {
-            // { NONE, YUV444, YUV422, YUV420, YUV400 }                           // AVIF_RGB_FORMAT_
-            { NULL, NULL, NULL, NULL, NULL },                                               // RGB
-            { NULL, NULL, I210AlphaToARGBMatrixFilter, I010AlphaToARGBMatrixFilter, NULL }, // RGBA
-            { NULL, NULL, NULL, NULL, NULL },                                               // ARGB
-            { NULL, NULL, NULL, NULL, NULL },                                               // BGR
-            { NULL, NULL, I210AlphaToARGBMatrixFilter, I010AlphaToARGBMatrixFilter, NULL }, // BGRA
-            { NULL, NULL, NULL, NULL, NULL },                                               // ABGR
-            { NULL, NULL, NULL, NULL, NULL },                                               // RGB_565
+            // { NONE, YUV444, YUV422, YUV420, YUV400 }                                             // AVIF_RGB_FORMAT_
+            { NULL, NULL, NULL, NULL, NULL },                                                       // RGB
+            { NULL, NULL, avifI210AlphaToARGBMatrixFilter, avifI010AlphaToARGBMatrixFilter, NULL }, // RGBA
+            { NULL, NULL, NULL, NULL, NULL },                                                       // ARGB
+            { NULL, NULL, NULL, NULL, NULL },                                                       // BGR
+            { NULL, NULL, avifI210AlphaToARGBMatrixFilter, avifI010AlphaToARGBMatrixFilter, NULL }, // BGRA
+            { NULL, NULL, NULL, NULL, NULL },                                                       // ABGR
+            { NULL, NULL, NULL, NULL, NULL },                                                       // RGB_565
         },
         // 12bpc
         {
@@ -826,25 +798,25 @@ static avifBool getLibYUVConversionFunction(avifPixelFormat yuvFormat,
     static const YUVToRGBMatrixHighBitDepth lutYuvToRgbMatrixHighBitDepth[2][AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
         // 10bpc
         {
-            // { NONE, YUV444, YUV422, YUV420, YUV400 }                           // AVIF_RGB_FORMAT_
-            { NULL, NULL, NULL, NULL, NULL },                                     // RGB
-            { NULL, I410ToARGBMatrix, I210ToARGBMatrix, I010ToARGBMatrix, NULL }, // RGBA
-            { NULL, NULL, NULL, NULL, NULL },                                     // ARGB
-            { NULL, NULL, NULL, NULL, NULL },                                     // BGR
-            { NULL, I410ToARGBMatrix, I210ToARGBMatrix, I010ToARGBMatrix, NULL }, // BGRA
-            { NULL, NULL, NULL, NULL, NULL },                                     // ABGR
-            { NULL, NULL, NULL, NULL, NULL },                                     // RGB_565
+            // { NONE, YUV444, YUV422, YUV420, YUV400 }                                       // AVIF_RGB_FORMAT_
+            { NULL, NULL, NULL, NULL, NULL },                                                 // RGB
+            { NULL, avifI410ToARGBMatrix, avifI210ToARGBMatrix, avifI010ToARGBMatrix, NULL }, // RGBA
+            { NULL, NULL, NULL, NULL, NULL },                                                 // ARGB
+            { NULL, NULL, NULL, NULL, NULL },                                                 // BGR
+            { NULL, avifI410ToARGBMatrix, avifI210ToARGBMatrix, avifI010ToARGBMatrix, NULL }, // BGRA
+            { NULL, NULL, NULL, NULL, NULL },                                                 // ABGR
+            { NULL, NULL, NULL, NULL, NULL },                                                 // RGB_565
         },
         // 12bpc
         {
-            // { NONE, YUV444, YUV422, YUV420, YUV400 }   // AVIF_RGB_FORMAT_
-            { NULL, NULL, NULL, NULL, NULL },             // RGB
-            { NULL, NULL, NULL, I012ToARGBMatrix, NULL }, // RGBA
-            { NULL, NULL, NULL, NULL, NULL },             // ARGB
-            { NULL, NULL, NULL, NULL, NULL },             // BGR
-            { NULL, NULL, NULL, I012ToARGBMatrix, NULL }, // BGRA
-            { NULL, NULL, NULL, NULL, NULL },             // ABGR
-            { NULL, NULL, NULL, NULL, NULL },             // RGB_565
+            // { NONE, YUV444, YUV422, YUV420, YUV400 }       // AVIF_RGB_FORMAT_
+            { NULL, NULL, NULL, NULL, NULL },                 // RGB
+            { NULL, NULL, NULL, avifI012ToARGBMatrix, NULL }, // RGBA
+            { NULL, NULL, NULL, NULL, NULL },                 // ARGB
+            { NULL, NULL, NULL, NULL, NULL },                 // BGR
+            { NULL, NULL, NULL, avifI012ToARGBMatrix, NULL }, // BGRA
+            { NULL, NULL, NULL, NULL, NULL },                 // ABGR
+            { NULL, NULL, NULL, NULL, NULL },                 // RGB_565
         },
     };
 
@@ -852,14 +824,14 @@ static avifBool getLibYUVConversionFunction(avifPixelFormat yuvFormat,
     static const YUVAToRGBMatrixHighBitDepth lutYuvaToRgbMatrixHighBitDepth[2][AVIF_RGB_FORMAT_COUNT][AVIF_PIXEL_FORMAT_COUNT] = {
         // 10bpc
         {
-            // { NONE, YUV444, YUV422, YUV420, YUV400 }                           // AVIF_RGB_FORMAT_
-            { NULL, NULL, NULL, NULL, NULL },                                                    // RGB
-            { NULL, I410AlphaToARGBMatrix, I210AlphaToARGBMatrix, I010AlphaToARGBMatrix, NULL }, // RGBA
-            { NULL, NULL, NULL, NULL, NULL },                                                    // ARGB
-            { NULL, NULL, NULL, NULL, NULL },                                                    // BGR
-            { NULL, I410AlphaToARGBMatrix, I210AlphaToARGBMatrix, I010AlphaToARGBMatrix, NULL }, // BGRA
-            { NULL, NULL, NULL, NULL, NULL },                                                    // ABGR
-            { NULL, NULL, NULL, NULL, NULL },                                                    // RGB_565
+            // { NONE, YUV444, YUV422, YUV420, YUV400 }                                                      // AVIF_RGB_FORMAT_
+            { NULL, NULL, NULL, NULL, NULL },                                                                // RGB
+            { NULL, avifI410AlphaToARGBMatrix, avifI210AlphaToARGBMatrix, avifI010AlphaToARGBMatrix, NULL }, // RGBA
+            { NULL, NULL, NULL, NULL, NULL },                                                                // ARGB
+            { NULL, NULL, NULL, NULL, NULL },                                                                // BGR
+            { NULL, avifI410AlphaToARGBMatrix, avifI210AlphaToARGBMatrix, avifI010AlphaToARGBMatrix, NULL }, // BGRA
+            { NULL, NULL, NULL, NULL, NULL },                                                                // ABGR
+            { NULL, NULL, NULL, NULL, NULL },                                                                // RGB_565
         },
         // 12bpc
         {
