@@ -597,23 +597,11 @@ static avifBool avifInputReadImage(avifInput * input,
 {
     if (imageIndex < input->cacheCount) {
         const avifInputCacheEntry * cached = &input->cache[imageIndex];
-        const avifCropRect rect = { 0, 0, cached->image->width, cached->image->height };
-        if (avifImageSetViewRect(image, cached->image, &rect) != AVIF_RESULT_OK) {
-            assert(AVIF_FALSE);
+        const avifResult result = avifImageCreateView(image, cached->image);
+        if (result != AVIF_RESULT_OK) {
+            fprintf(stderr, "ERROR: Failed to create a view of the cached image: %s\n", avifResultToString(result));
+            return AVIF_FALSE;
         }
-#if defined(AVIF_ENABLE_JPEG_GAIN_MAP_CONVERSION)
-        if (cached->image->gainMap && cached->image->gainMap->image) {
-            image->gainMap->image = avifImageCreateEmpty();
-            if (!image->gainMap->image) {
-                fprintf(stderr, "ERROR: Out of memory\n");
-                return AVIF_FALSE;
-            }
-            const avifCropRect gainMapRect = { 0, 0, cached->image->gainMap->image->width, cached->image->gainMap->image->height };
-            if (avifImageSetViewRect(image->gainMap->image, cached->image->gainMap->image, &gainMapRect) != AVIF_RESULT_OK) {
-                assert(AVIF_FALSE);
-            }
-        }
-#endif
         if (settings) {
             *settings = cached->settings;
         }
