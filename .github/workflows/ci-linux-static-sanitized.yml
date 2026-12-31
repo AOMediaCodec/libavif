@@ -91,4 +91,5 @@ jobs:
         env:
           ASAN_OPTIONS: allocator_may_return_null=1
           TSAN_OPTIONS: allocator_may_return_null=1
+          UBSAN_OPTIONS: halt_on_error=1
           LD_LIBRARY_PATH: ${{ env.CI_LD_LIBRARY_PATH }}
