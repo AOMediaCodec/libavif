@@ -909,5 +909,79 @@ INSTANTIATE_TEST_SUITE_P(
             /*max_average_abs_diff=*/Values(10.),
             /*min_psnr=*/Values(10.)));
 
+TEST(RGBToYUVViewTest, GrayscaleToViewDoesNotOverflowOrCorruptOutsideRect) {
+  for (uint32_t depth : {8u, 10u}) {
+    for (avifPixelFormat yuv_format :
+         {AVIF_PIXEL_FORMAT_YUV444, AVIF_PIXEL_FORMAT_YUV422,
+          AVIF_PIXEL_FORMAT_YUV420}) {
+      for (avifRGBFormat rgb_format :
+           {AVIF_RGB_FORMAT_GRAY, AVIF_RGB_FORMAT_GRAYA}) {
+        ImagePtr src(avifImageCreate(16, 16, depth, yuv_format));
+        ASSERT_NE(src, nullptr);
+        ASSERT_EQ(avifImageAllocatePlanes(src.get(), AVIF_PLANES_ALL),
+                  AVIF_RESULT_OK);
+
+        const uint16_t sentinel = (depth > 8) ? 0x0123 : 0x33;
+        const uint16_t expected_half = static_cast<uint16_t>(1u << (depth - 1));
+        for (int c : {AVIF_CHAN_U, AVIF_CHAN_V}) {
+          const uint32_t plane_w = avifImagePlaneWidth(src.get(), c);
+          const uint32_t plane_h = avifImagePlaneHeight(src.get(), c);
+          uint8_t* plane = avifImagePlane(src.get(), c);
+          const uint32_t row_bytes = avifImagePlaneRowBytes(src.get(), c);
+          for (uint32_t y = 0; y < plane_h; ++y) {
+            uint8_t* row = plane + static_cast<size_t>(y) * row_bytes;
+            if (depth > 8) {
+              uint16_t* row16 = reinterpret_cast<uint16_t*>(row);
+              std::fill(row16, row16 + plane_w, sentinel);
+            } else {
+              std::memset(row, static_cast<uint8_t>(sentinel), plane_w);
+            }
+          }
+        }
+
+        // Sub-rectangle touching the right and bottom edges of src.
+        ImagePtr view(avifImageCreateEmpty());
+        ASSERT_NE(view, nullptr);
+        const avifCropRect rect = {/*x=*/8, /*y=*/0, /*width=*/8, /*height=*/16};
+        ASSERT_EQ(avifImageSetViewRect(view.get(), src.get(), &rect),
+                  AVIF_RESULT_OK);
+
+        testutil::AvifRgbImage rgb(view.get(), depth, rgb_format);
+        std::memset(rgb.pixels, 0x42,
+                    static_cast<size_t>(rgb.rowBytes) * rgb.height);
+
+        ASSERT_EQ(avifImageRGBToYUV(view.get(), &rgb), AVIF_RESULT_OK);
+        EXPECT_FALSE(view->imageOwnsYUVPlanes);
+        EXPECT_FALSE(view->imageOwnsAlphaPlane);
+
+        // Verify chroma values inside rect equal half, and values outside rect
+        // remain untouched.
+        avifPixelFormatInfo info;
+        avifGetPixelFormatInfo(yuv_format, &info);
+        const uint32_t view_uv_x = rect.x >> info.chromaShiftX;
+        const uint32_t view_uv_w = rect.width >> info.chromaShiftX;
+        for (int c : {AVIF_CHAN_U, AVIF_CHAN_V}) {
+          const uint32_t plane_w = avifImagePlaneWidth(src.get(), c);
+          const uint32_t plane_h = avifImagePlaneHeight(src.get(), c);
+          const uint8_t* plane = avifImagePlane(src.get(), c);
+          const uint32_t row_bytes = avifImagePlaneRowBytes(src.get(), c);
+          for (uint32_t y = 0; y < plane_h; ++y) {
+            const uint8_t* row = plane + static_cast<size_t>(y) * row_bytes;
+            for (uint32_t x = 0; x < plane_w; ++x) {
+              const uint16_t actual =
+                  (depth > 8) ? reinterpret_cast<const uint16_t*>(row)[x]
+                              : row[x];
+              const bool inside = (x >= view_uv_x && x < view_uv_x + view_uv_w);
+              EXPECT_EQ(actual, inside ? expected_half : sentinel)
+                  << "depth=" << depth << " format=" << yuv_format
+                  << " chan=" << c << " x=" << x << " y=" << y;
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 }  // namespace
 }  // namespace avif

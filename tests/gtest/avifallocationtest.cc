@@ -230,5 +230,77 @@ TEST(AvifAllocTest, RWDataReallocShrinkToZeroSucceeds) {
   avifRWDataFree(&raw);
 }
 
+TEST(AllocationTest, AllocatePlanesPreservesNonOwnedViewOwnership) {
+  for (uint32_t depth : {8u, 10u}) {
+    for (avifPixelFormat format :
+         {AVIF_PIXEL_FORMAT_YUV444, AVIF_PIXEL_FORMAT_YUV422,
+          AVIF_PIXEL_FORMAT_YUV420, AVIF_PIXEL_FORMAT_YUV400}) {
+      ImagePtr src(avifImageCreate(16, 16, depth, format));
+      ASSERT_NE(src, nullptr);
+      ASSERT_EQ(avifImageAllocatePlanes(src.get(), AVIF_PLANES_ALL),
+                AVIF_RESULT_OK);
+
+      ImagePtr view(avifImageCreateEmpty());
+      ASSERT_NE(view, nullptr);
+      const avifCropRect rect = {/*x=*/4, /*y=*/4, /*width=*/8, /*height=*/8};
+      ASSERT_EQ(avifImageSetViewRect(view.get(), src.get(), &rect),
+                AVIF_RESULT_OK);
+      ASSERT_FALSE(view->imageOwnsYUVPlanes);
+      ASSERT_FALSE(view->imageOwnsAlphaPlane);
+
+      uint8_t* const orig_y = view->yuvPlanes[AVIF_CHAN_Y];
+      uint8_t* const orig_u = view->yuvPlanes[AVIF_CHAN_U];
+      uint8_t* const orig_v = view->yuvPlanes[AVIF_CHAN_V];
+      uint8_t* const orig_a = view->alphaPlane;
+
+      EXPECT_EQ(avifImageAllocatePlanes(view.get(), AVIF_PLANES_ALL),
+                AVIF_RESULT_OK);
+      EXPECT_FALSE(view->imageOwnsYUVPlanes);
+      EXPECT_FALSE(view->imageOwnsAlphaPlane);
+      EXPECT_EQ(view->yuvPlanes[AVIF_CHAN_Y], orig_y);
+      EXPECT_EQ(view->yuvPlanes[AVIF_CHAN_U], orig_u);
+      EXPECT_EQ(view->yuvPlanes[AVIF_CHAN_V], orig_v);
+      EXPECT_EQ(view->alphaPlane, orig_a);
+
+      // Must not attempt to free borrowed view pointers.
+      avifImageFreePlanes(view.get(), AVIF_PLANES_ALL);
+    }
+  }
+}
+
+TEST(AllocationTest, AllocatePlanesRejectsPartialNonOwnedYUVPlanes) {
+  std::vector<uint8_t> external_y(16 * 16, 0x55);
+  ImagePtr image(avifImageCreate(16, 16, 8, AVIF_PIXEL_FORMAT_YUV444));
+  ASSERT_NE(image, nullptr);
+  image->yuvPlanes[AVIF_CHAN_Y] = external_y.data();
+  image->yuvRowBytes[AVIF_CHAN_Y] = 16;
+  image->imageOwnsYUVPlanes = AVIF_FALSE;
+
+  EXPECT_EQ(avifImageAllocatePlanes(image.get(), AVIF_PLANES_YUV),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_FALSE(image->imageOwnsYUVPlanes);
+  EXPECT_EQ(image->yuvPlanes[AVIF_CHAN_Y], external_y.data());
+  EXPECT_EQ(image->yuvPlanes[AVIF_CHAN_U], nullptr);
+  EXPECT_EQ(image->yuvPlanes[AVIF_CHAN_V], nullptr);
+}
+
+TEST(AllocationTest, AllocatePlanesPreservesNonOwnedAlphaAndAllocatesYUV) {
+  std::vector<uint8_t> external_alpha(16 * 16, 0xFF);
+  ImagePtr image(avifImageCreate(16, 16, 8, AVIF_PIXEL_FORMAT_YUV420));
+  ASSERT_NE(image, nullptr);
+  image->alphaPlane = external_alpha.data();
+  image->alphaRowBytes = 16;
+  image->imageOwnsAlphaPlane = AVIF_FALSE;
+
+  ASSERT_EQ(avifImageAllocatePlanes(image.get(), AVIF_PLANES_ALL),
+            AVIF_RESULT_OK);
+  EXPECT_TRUE(image->imageOwnsYUVPlanes);
+  EXPECT_NE(image->yuvPlanes[AVIF_CHAN_Y], nullptr);
+  EXPECT_NE(image->yuvPlanes[AVIF_CHAN_U], nullptr);
+  EXPECT_NE(image->yuvPlanes[AVIF_CHAN_V], nullptr);
+  EXPECT_FALSE(image->imageOwnsAlphaPlane);
+  EXPECT_EQ(image->alphaPlane, external_alpha.data());
+}
+
 }  // namespace
 }  // namespace avif
