@@ -5402,6 +5402,45 @@ static avifResult avifDecoderPrepareSample(avifDecoder * decoder, avifDecodeSamp
     return AVIF_RESULT_OK;
 }
 
+// ISO/IEC 14496-12 8.11.3.1: an extent_length of 0 means the extent runs to the end of its source.
+// The source is the idat box of the enclosing meta box for construction_method 1 (idatStored), and the
+// whole file otherwise. Such lengths are only known once the idat box and the input size are known, so
+// they are resolved here, after the meta box has been fully parsed, rather than in the iloc box parser.
+static avifResult avifDecoderResolveImpliedExtentSizes(avifDecoder * decoder, avifMeta * meta)
+{
+    for (uint32_t itemIndex = 0; itemIndex < meta->items.count; ++itemIndex) {
+        avifDecoderItem * item = meta->items.item[itemIndex];
+        for (uint32_t extentIndex = 0; extentIndex < item->extents.count; ++extentIndex) {
+            avifExtent * extent = &item->extents.extent[extentIndex];
+            if (extent->size != 0) {
+                continue;
+            }
+            const uint64_t sourceSize = item->idatStored ? meta->idat.size : decoder->io->sizeHint;
+            if (sourceSize == 0) {
+                // The size of the source is unknown (no size hint and no idat box), so the implied
+                // length cannot be resolved. Leave the extent as is.
+                continue;
+            }
+            if (extent->offset > sourceSize) {
+                avifDiagnosticsPrintf(&decoder->diag,
+                                      "Item ID %u has an implied extent length starting beyond the end of its source",
+                                      item->id);
+                return AVIF_RESULT_BMFF_PARSE_FAILED;
+            }
+            const uint64_t impliedSize = sourceSize - extent->offset;
+            if (impliedSize > SIZE_MAX - item->size) {
+                avifDiagnosticsPrintf(&decoder->diag,
+                                      "Item ID %u has an implied extent length which overflows the item size",
+                                      item->id);
+                return AVIF_RESULT_BMFF_PARSE_FAILED;
+            }
+            extent->size = (size_t)impliedSize;
+            item->size += (size_t)impliedSize;
+        }
+    }
+    return AVIF_RESULT_OK;
+}
+
 // Returns AVIF_TRUE if the item should be skipped. Items should be skipped for one of the following reasons:
 //  * Size is 0.
 //  * Has an essential property that isn't supported by libavif.
@@ -6444,6 +6483,10 @@ avifResult avifDecoderReset(avifDecoder * decoder)
             mainItems[c] = NULL;
             codecType[c] = AVIF_CODEC_TYPE_UNKNOWN;
         }
+
+        // Resolve the extent lengths that the iloc box left implicit (extent_length == 0) before any
+        // item is inspected or skipped for being empty.
+        AVIF_CHECKRES(avifDecoderResolveImpliedExtentSizes(decoder, data->meta));
 
         // Mandatory primary color item
         mainItems[AVIF_ITEM_COLOR] = avifMetaFindColorItem(data->meta);
