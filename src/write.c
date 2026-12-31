@@ -245,6 +245,8 @@ typedef struct avifEncoderData
     avifImage * altImageMetadata;
     uint32_t lastItemID;
     uint32_t primaryItemID;
+    uint32_t gridCols;
+    uint32_t gridRows;
     avifEncoderItemIdArray alternativeItemIDs; // list of item ids for an 'altr' box (group of alternatives to each other)
     avifBool singleImage; // if true, the AVIF_ADD_IMAGE_FLAG_SINGLE flag was set on the first call to avifEncoderAddImage()
     avifBool alphaPresent;
@@ -2082,6 +2084,8 @@ static avifResult avifEncoderAddImageInternal(avifEncoder * encoder,
         }
 
         // Prepare all AV1 items
+        encoder->data->gridCols = gridCols;
+        encoder->data->gridRows = gridRows;
         uint32_t colorItemID;
         AVIF_CHECKRES(avifEncoderAddImageItems(encoder, gridCols, gridRows, gridWidth, gridHeight, AVIF_ITEM_COLOR, &colorItemID));
         encoder->data->primaryItemID = colorItemID;
@@ -2204,6 +2208,16 @@ static avifResult avifEncoderAddImageInternal(avifEncoder * encoder,
             return AVIF_RESULT_NOT_IMPLEMENTED;
         }
 
+        if ((encoder->data->gridCols != gridCols) || (encoder->data->gridRows != gridRows)) {
+            avifDiagnosticsPrintf(&encoder->diag,
+                                  "Grid dimensions (%ux%u) do not match first image (%ux%u)",
+                                  gridCols,
+                                  gridRows,
+                                  encoder->data->gridCols,
+                                  encoder->data->gridRows);
+            return AVIF_RESULT_INCOMPATIBLE_IMAGE;
+        }
+
         const avifImage * imageMetadata = encoder->data->imageMetadata;
         // Image metadata that are copied to the configuration property and nclx boxes are not allowed to change.
         // If the first image in the sequence had an alpha plane (even if fully opaque), all
@@ -2243,6 +2257,7 @@ static avifResult avifEncoderAddImageInternal(avifEncoder * encoder,
     for (uint32_t itemIndex = 0; itemIndex < encoder->data->items.count; ++itemIndex) {
         avifEncoderItem * item = &encoder->data->items.item[itemIndex];
         if (item->codec) {
+            AVIF_ASSERT_OR_RETURN(item->cellIndex < cellCount);
             const avifImage * cellImage = cellImages[item->cellIndex];
             avifImage * cellImagePlaceholder = NULL; // May be used as a temporary, modified cellImage. Left as NULL otherwise.
             const avifImage * firstCellImage = firstCell;
@@ -3383,7 +3398,7 @@ static avifResult avifRWStreamWriteProperties(avifItemPropertyDedup * const dedu
 avifResult avifEncoderFinish(avifEncoder * encoder, avifRWData * output)
 {
     avifDiagnosticsClearError(&encoder->diag);
-    if (encoder->data->items.count == 0) {
+    if ((encoder->data->items.count == 0) || (encoder->data->frames.count == 0)) {
         return AVIF_RESULT_NO_CONTENT;
     }
 

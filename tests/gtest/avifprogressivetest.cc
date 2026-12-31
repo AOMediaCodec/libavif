@@ -1,6 +1,8 @@
 // Copyright 2022 Yuan Tong. All rights reserved.
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <vector>
+
 #include "avif/avif.h"
 #include "aviftest_helpers.h"
 #include "gtest/gtest.h"
@@ -310,6 +312,97 @@ TEST_F(ProgressiveTest, LayeredGrid) {
   ASSERT_EQ(avifEncoderFinish(encoder_.get(), &encoded_avif_), AVIF_RESULT_OK);
 
   TestDecode(2 * kImageSize, kImageSize);
+}
+
+TEST_F(ProgressiveTest, LayeredGridMismatchedSingleImage) {
+  encoder_->extraLayerCount = 1;
+  encoder_->quality = 21;
+
+  avifImage* image_grid[2] = {image_.get(), image_.get()};
+  ASSERT_EQ(avifEncoderAddImageGrid(encoder_.get(), 2, 1, image_grid,
+                                    AVIF_ADD_IMAGE_FLAG_NONE),
+            AVIF_RESULT_OK);
+
+  // Subsequent layer supplies a single image (1x1) instead of a 2x1 grid.
+  encoder_->quality = 100;
+  EXPECT_EQ(avifEncoderAddImage(encoder_.get(), image_.get(), 1,
+                                AVIF_ADD_IMAGE_FLAG_NONE),
+            AVIF_RESULT_INCOMPATIBLE_IMAGE);
+}
+
+TEST_F(ProgressiveTest, LayeredGridMismatchedSmallerGrid) {
+  encoder_->extraLayerCount = 1;
+  encoder_->quality = 21;
+
+  std::vector<avifImage*> grid_2x2 = {image_.get(), image_.get(), image_.get(),
+                                      image_.get()};
+  ASSERT_EQ(avifEncoderAddImageGrid(encoder_.get(), 2, 2, grid_2x2.data(),
+                                    AVIF_ADD_IMAGE_FLAG_NONE),
+            AVIF_RESULT_OK);
+
+  // Subsequent layer supplies a smaller 2x1 grid instead of 2x2.
+  std::vector<avifImage*> grid_2x1 = {image_.get(), image_.get()};
+  encoder_->quality = 100;
+  EXPECT_EQ(avifEncoderAddImageGrid(encoder_.get(), 2, 1, grid_2x1.data(),
+                                    AVIF_ADD_IMAGE_FLAG_NONE),
+            AVIF_RESULT_INCOMPATIBLE_IMAGE);
+}
+
+TEST_F(ProgressiveTest, LayeredGridMismatchedTopology) {
+  encoder_->extraLayerCount = 1;
+  encoder_->quality = 21;
+
+  avifImage* grid_2x1[2] = {image_.get(), image_.get()};
+  ASSERT_EQ(avifEncoderAddImageGrid(encoder_.get(), 2, 1, grid_2x1,
+                                    AVIF_ADD_IMAGE_FLAG_NONE),
+            AVIF_RESULT_OK);
+
+  // Same cell count (2), but transposed grid dimensions (1x2 vs 2x1).
+  encoder_->quality = 100;
+  EXPECT_EQ(avifEncoderAddImageGrid(encoder_.get(), 1, 2, grid_2x1,
+                                    AVIF_ADD_IMAGE_FLAG_NONE),
+            AVIF_RESULT_INCOMPATIBLE_IMAGE);
+}
+
+TEST_F(ProgressiveTest, LayeredSingleImageToGridRejected) {
+  encoder_->extraLayerCount = 1;
+  encoder_->quality = 21;
+
+  ASSERT_EQ(avifEncoderAddImage(encoder_.get(), image_.get(), 1,
+                                AVIF_ADD_IMAGE_FLAG_NONE),
+            AVIF_RESULT_OK);
+
+  avifImage* grid_2x1[2] = {image_.get(), image_.get()};
+  encoder_->quality = 100;
+  EXPECT_EQ(avifEncoderAddImageGrid(encoder_.get(), 2, 1, grid_2x1,
+                                    AVIF_ADD_IMAGE_FLAG_NONE),
+            AVIF_RESULT_INCOMPATIBLE_IMAGE);
+}
+
+TEST(EncoderFinishTest, FinishAfterFailedFirstAddReturnsNoContent) {
+  if (!testutil::Av1EncoderAvailable()) {
+    GTEST_SKIP() << "AV1 encoder unavailable, skip test.";
+  }
+
+  ImagePtr image =
+      testutil::CreateImage(/*width=*/64, /*height=*/64, /*depth=*/8,
+                            AVIF_PIXEL_FORMAT_YUV420, AVIF_PLANES_YUV);
+  ASSERT_NE(image, nullptr);
+  testutil::FillImageGradient(image.get());
+
+  // Force avifEncoderAddImageInternal() to fail after creating items
+  // (items.count > 0) and before recording any frame (frames.count == 0).
+  EncoderPtr encoder(avifEncoderCreate());
+  ASSERT_NE(encoder, nullptr);
+  encoder->sampleTransformRecipe =
+      AVIF_SAMPLE_TRANSFORM_BIT_DEPTH_EXTENSION_8B_8B;
+  EXPECT_EQ(avifEncoderAddImage(encoder.get(), image.get(), 1,
+                                AVIF_ADD_IMAGE_FLAG_SINGLE),
+            AVIF_RESULT_NOT_IMPLEMENTED);
+
+  testutil::AvifRwData encoded;
+  EXPECT_EQ(avifEncoderFinish(encoder.get(), &encoded), AVIF_RESULT_NO_CONTENT);
+  EXPECT_EQ(encoded.size, 0u);
 }
 
 TEST_F(ProgressiveTest, SameLayers) {
