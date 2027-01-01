@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AUXTYPE_SIZE 64
@@ -5615,6 +5616,26 @@ static avifBool avifDecoderItemIsAlphaAux(const avifDecoderItem * item, uint32_t
     return auxCProp && isAlphaURN(auxCProp->u.auxC.auxType);
 }
 
+typedef struct avifColorTileEntry
+{
+    uint32_t itemID;
+    uint32_t dimgIdx;
+} avifColorTileEntry;
+
+static int avifCompareColorTileEntry(const void * a, const void * b)
+{
+    const uint32_t idA = ((const avifColorTileEntry *)a)->itemID;
+    const uint32_t idB = ((const avifColorTileEntry *)b)->itemID;
+    return (idA > idB) - (idA < idB);
+}
+
+static int avifCompareItemID(const void * a, const void * b)
+{
+    const uint32_t idA = *(const uint32_t *)a;
+    const uint32_t idB = *(const uint32_t *)b;
+    return (idA > idB) - (idA < idB);
+}
+
 // Finds the alpha item whose parent item is colorItem and sets it in the alphaItem output parameter. Returns AVIF_RESULT_OK on
 // success. Note that *alphaItem can be NULL even if the return value is AVIF_RESULT_OK. If the colorItem is a grid and the alpha
 // item is represented as a set of auxl items to each color tile, then a fake item will be created and *isAlphaItemInInput will be
@@ -5651,6 +5672,10 @@ static avifResult avifMetaFindAlphaItem(avifMeta * meta,
         *isAlphaItemInInput = AVIF_FALSE;
         return AVIF_RESULT_OK;
     }
+    const uint32_t dimgCount = colorItem->dimgInputs.count;
+    if (dimgCount == 0) {
+        return AVIF_RESULT_INVALID_IMAGE_GRID;
+    }
     // Keep the same 'dimg' order as it defines where each tile is located in the reconstructed image.
     uint32_t * dimgIdxToAlphaItemIdx = (uint32_t *)avifAlloc(tileCount * sizeof(uint32_t));
     AVIF_CHECKERR(dimgIdxToAlphaItemIdx != NULL, AVIF_RESULT_OUT_OF_MEMORY);
@@ -5658,36 +5683,73 @@ static avifResult avifMetaFindAlphaItem(avifMeta * meta,
     for (uint32_t dimgIdx = 0; dimgIdx < tileCount; ++dimgIdx) {
         dimgIdxToAlphaItemIdx[dimgIdx] = itemIndexNotSet;
     }
-    uint32_t alphaItemCount = 0;
-    for (uint32_t i = 0; i < meta->items.count; ++i) {
-        const avifDecoderItem * const item = meta->items.item[i];
-        uint32_t colorTileIdx;
-        if (avifIsDimgInput(colorItem, item->id, &colorTileIdx)) {
-            avifBool seenAlphaForCurrentItem = AVIF_FALSE;
-            for (uint32_t j = 0; j < meta->items.count; ++j) {
-                avifDecoderItem * auxlItem = meta->items.item[j];
-                if (avifDecoderItemIsAlphaAux(auxlItem, item->id)) {
-                    if (seenAlphaForCurrentItem || colorTileIdx >= tileCount || dimgIdxToAlphaItemIdx[colorTileIdx] != itemIndexNotSet) {
-                        // One of the following invalid cases:
-                        // * Multiple items are claiming to be the alpha auxiliary of the current item.
-                        // * There are too many items in the dimg array (also checked later in avifFillDimgIdxToItemIdxArray()).
-                        // * There is a repetition in the dimg array (also checked later in avifFillDimgIdxToItemIdxArray()).
-                        avifFree(dimgIdxToAlphaItemIdx);
-                        return AVIF_RESULT_INVALID_IMAGE_GRID;
-                    }
-                    dimgIdxToAlphaItemIdx[colorTileIdx] = j;
-                    ++alphaItemCount;
-                    seenAlphaForCurrentItem = AVIF_TRUE;
-                }
-            }
-            if (!seenAlphaForCurrentItem) {
-                // No alpha auxiliary item was found for the current item. Treat this as an image without alpha.
-                avifFree(dimgIdxToAlphaItemIdx);
-                *alphaItem = NULL;
-                *isAlphaItemInInput = AVIF_FALSE;
-                return AVIF_RESULT_OK;
-            }
+    if ((size_t)dimgCount > SIZE_MAX / sizeof(avifColorTileEntry)) {
+        avifFree(dimgIdxToAlphaItemIdx);
+        return AVIF_RESULT_OUT_OF_MEMORY;
+    }
+    avifColorTileEntry * colorTiles = (avifColorTileEntry *)avifAlloc((size_t)dimgCount * sizeof(avifColorTileEntry));
+    if (colorTiles == NULL) {
+        avifFree(dimgIdxToAlphaItemIdx);
+        return AVIF_RESULT_OUT_OF_MEMORY;
+    }
+    for (uint32_t k = 0; k < dimgCount; ++k) {
+        colorTiles[k].itemID = colorItem->dimgInputs.id[k];
+        colorTiles[k].dimgIdx = k;
+    }
+    qsort(colorTiles, dimgCount, sizeof(avifColorTileEntry), avifCompareColorTileEntry);
+    for (uint32_t k = 1; k < dimgCount; ++k) {
+        if (colorTiles[k].itemID == colorTiles[k - 1].itemID) {
+            // There is a repetition in the dimg array (also checked later in avifFillDimgIdxToItemIdxArray()).
+            avifFree(colorTiles);
+            avifFree(dimgIdxToAlphaItemIdx);
+            return AVIF_RESULT_INVALID_IMAGE_GRID;
         }
+    }
+    uint32_t alphaItemCount = 0;
+    for (uint32_t j = 0; j < meta->items.count; ++j) {
+        const avifDecoderItem * const auxlItem = meta->items.item[j];
+        const avifProperty * auxCProp = avifPropertyArrayFind(&auxlItem->properties, "auxC");
+        if (!auxCProp || !isAlphaURN(auxCProp->u.auxC.auxType)) {
+            continue;
+        }
+        for (uint32_t r = 0; r < auxlItem->references.count; ++r) {
+            const avifItemReference * ref = &auxlItem->references.ref[r];
+            if (memcmp(ref->type, "auxl", 4) != 0) {
+                continue;
+            }
+            const avifColorTileEntry key = { ref->toID, 0 };
+            const void * found = bsearch(&key, colorTiles, dimgCount, sizeof(avifColorTileEntry), avifCompareColorTileEntry);
+            if (found == NULL) {
+                continue;
+            }
+            const avifColorTileEntry * const entry = (const avifColorTileEntry *)found;
+            if (entry->dimgIdx >= tileCount) {
+                // There are too many items in the dimg array (also checked later in avifFillDimgIdxToItemIdxArray()).
+                avifFree(colorTiles);
+                avifFree(dimgIdxToAlphaItemIdx);
+                return AVIF_RESULT_INVALID_IMAGE_GRID;
+            }
+            if (dimgIdxToAlphaItemIdx[entry->dimgIdx] == j) {
+                // Same item listed the same color tile more than once in its 'auxl' references.
+                continue;
+            }
+            if (dimgIdxToAlphaItemIdx[entry->dimgIdx] != itemIndexNotSet) {
+                // Multiple items are claiming to be the alpha auxiliary of the current color tile.
+                avifFree(colorTiles);
+                avifFree(dimgIdxToAlphaItemIdx);
+                return AVIF_RESULT_INVALID_IMAGE_GRID;
+            }
+            dimgIdxToAlphaItemIdx[entry->dimgIdx] = j;
+            ++alphaItemCount;
+        }
+    }
+    avifFree(colorTiles);
+    if (alphaItemCount < dimgCount) {
+        // At least one color tile item has no alpha auxiliary item. Treat this as an image without alpha.
+        avifFree(dimgIdxToAlphaItemIdx);
+        *alphaItem = NULL;
+        *isAlphaItemInInput = AVIF_FALSE;
+        return AVIF_RESULT_OK;
     }
     if (alphaItemCount != tileCount) {
         avifFree(dimgIdxToAlphaItemIdx);
@@ -5699,18 +5761,40 @@ static avifResult avifMetaFindAlphaItem(avifMeta * meta,
         // In the improbable case where all IDs are used.
         result = AVIF_RESULT_DECODE_ALPHA_FAILED;
     } else {
+        uint32_t maxItemID = 0;
+        for (uint32_t i = 0; i < meta->items.count; ++i) {
+            if (meta->items.item[i]->id > maxItemID) {
+                maxItemID = meta->items.item[i]->id;
+            }
+        }
         uint32_t newItemID = 0;
-        avifBool isUsed;
-        do {
-            ++newItemID;
-            isUsed = AVIF_FALSE;
+        if (maxItemID < UINT32_MAX) {
+            newItemID = maxItemID + 1;
+        } else {
+            if ((size_t)meta->items.count > SIZE_MAX / sizeof(uint32_t)) {
+                avifFree(dimgIdxToAlphaItemIdx);
+                return AVIF_RESULT_OUT_OF_MEMORY;
+            }
+            uint32_t * usedIDs = (uint32_t *)avifAlloc((size_t)meta->items.count * sizeof(uint32_t));
+            if (usedIDs == NULL) {
+                avifFree(dimgIdxToAlphaItemIdx);
+                return AVIF_RESULT_OUT_OF_MEMORY;
+            }
             for (uint32_t i = 0; i < meta->items.count; ++i) {
-                if (meta->items.item[i]->id == newItemID) {
-                    isUsed = AVIF_TRUE;
+                usedIDs[i] = meta->items.item[i]->id;
+            }
+            qsort(usedIDs, meta->items.count, sizeof(uint32_t), avifCompareItemID);
+            uint32_t candidate = 1;
+            for (uint32_t i = 0; i < meta->items.count; ++i) {
+                if (usedIDs[i] == candidate) {
+                    ++candidate;
+                } else if (usedIDs[i] > candidate) {
                     break;
                 }
             }
-        } while (isUsed && newItemID != 0);
+            avifFree(usedIDs);
+            newItemID = candidate;
+        }
         result = avifMetaFindOrCreateItem(meta, newItemID, alphaItem); // Create new empty item.
     }
     if (result != AVIF_RESULT_OK) {
