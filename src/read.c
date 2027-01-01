@@ -10,6 +10,7 @@
 #include <limits.h>
 #include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define AUXTYPE_SIZE 64
@@ -6131,19 +6132,58 @@ static avifResult avifDecoderCheckGainMapProperties(avifDecoder * decoder, const
     return AVIF_RESULT_OK;
 }
 
-// Finds any 'sato' Sample Transform derived image item, distinct from the primary image item,
-// and in the same 'altr' group as the primary image item. Returns NULL otherwise.
-static avifDecoderItem * avifDecoderDataFindSampleTransformImageItem(avifDecoderData * data)
+static int avifCompareEntityID(const void * a, const void * b)
 {
+    const uint32_t idA = *(const uint32_t *)a;
+    const uint32_t idB = *(const uint32_t *)b;
+    return (idA > idB) - (idA < idB);
+}
+
+// Finds any 'sato' Sample Transform derived image item, distinct from the primary image item,
+// and in the same 'altr' group as the primary image item. Sets *outItem to NULL otherwise.
+static avifResult avifDecoderDataFindSampleTransformImageItem(const avifDecoderData * data, avifDecoderItem ** outItem)
+{
+    *outItem = NULL;
+
+    const avifEntityToGroup * primaryGroup = NULL;
+    uint32_t primaryPos = 0;
+    for (uint32_t i = 0; i < data->meta->entityToGroups.count; ++i) {
+        const avifEntityToGroup * group = &data->meta->entityToGroups.groups[i];
+        if (memcmp(group->groupingType, "altr", 4) != 0) {
+            continue;
+        }
+        for (uint32_t j = 0; j < group->entityIDs.count; ++j) {
+            if (group->entityIDs.ids[j] == data->meta->primaryItemID) {
+                primaryGroup = group;
+                primaryPos = j;
+                break;
+            }
+        }
+        if (primaryGroup != NULL) {
+            break;
+        }
+    }
+    if (primaryGroup == NULL || primaryPos == 0) {
+        return AVIF_RESULT_OK;
+    }
+
+    AVIF_CHECKERR((size_t)primaryPos <= SIZE_MAX / sizeof(uint32_t), AVIF_RESULT_OUT_OF_MEMORY);
+    uint32_t * preferredIDs = (uint32_t *)avifAlloc((size_t)primaryPos * sizeof(uint32_t));
+    AVIF_CHECKERR(preferredIDs != NULL, AVIF_RESULT_OUT_OF_MEMORY);
+    memcpy(preferredIDs, primaryGroup->entityIDs.ids, (size_t)primaryPos * sizeof(uint32_t));
+    qsort(preferredIDs, primaryPos, sizeof(uint32_t), avifCompareEntityID);
+
     for (uint32_t itemIndex = 0; itemIndex < data->meta->items.count; ++itemIndex) {
         avifDecoderItem * item = data->meta->items.item[itemIndex];
         if (!memcmp(item->type, "sato", 4) && item->id != data->meta->primaryItemID && item->size != 0 &&
             !item->hasUnsupportedEssentialProperty && !avifHasReference(&item->references, "thmb") &&
-            avifIsPreferredAlternativeTo(data, item->id, data->meta->primaryItemID)) {
-            return item;
+            bsearch(&item->id, preferredIDs, primaryPos, sizeof(uint32_t), avifCompareEntityID) != NULL) {
+            *outItem = item;
+            break;
         }
     }
-    return NULL;
+    avifFree(preferredIDs);
+    return AVIF_RESULT_OK;
 }
 
 static avifResult avifDecoderGenerateImageTiles(avifDecoder * decoder, avifTileInfo * info, avifDecoderItem * item, avifItemCategory itemCategory)
@@ -6496,9 +6536,12 @@ avifResult avifDecoderReset(avifDecoder * decoder)
         }
 
         // AVIF_ITEM_SAMPLE_TRANSFORM (not used through mainItems because not a coded item (well grids are not coded items either but it's different)).
-        avifDecoderItem * const sampleTransformItem = avifDecoderDataFindSampleTransformImageItem(data);
+        avifDecoderItem * sampleTransformItem = NULL;
         if ((decoder->imageContentToDecode & AVIF_IMAGE_CONTENT_COLOR) &&
-            (decoder->imageContentToDecode & AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS) && sampleTransformItem != NULL) {
+            (decoder->imageContentToDecode & AVIF_IMAGE_CONTENT_SAMPLE_TRANSFORMS)) {
+            AVIF_CHECKRES(avifDecoderDataFindSampleTransformImageItem(data, &sampleTransformItem));
+        }
+        if (sampleTransformItem != NULL) {
             AVIF_ASSERT_OR_RETURN(data->sampleTransformNumInputImageItems == 0);
 
             for (uint32_t i = 0; i < data->meta->items.count; ++i) {
