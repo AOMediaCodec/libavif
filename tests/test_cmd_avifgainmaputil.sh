@@ -88,6 +88,15 @@ pushd ${TMP_DIR}
   cat "${OUT_MSG}"
   grep "Format         : YUV444" "${OUT_MSG}"
 
+  # Both formats have one chroma sample at 1x1. Check all three planes
+  # survive a lossless round trip through the smallest odd dimensions.
+  WHITE="${TESTDATA_DIR}/white_1x1.avif"
+  "${AVIFGAINMAPUTIL}" combine "${WHITE}" "${WHITE}" "white420.avif" -q 100 --yuv 420
+  "${AVIFGAINMAPUTIL}" combine "white420.avif" "white420.avif" "white444.avif" -q 100 --yuv 444
+  "${AVIFDEC}" "${WHITE}" "original.y4m"
+  "${AVIFDEC}" "white444.avif" "roundtrip.y4m"
+  "${ARE_IMAGES_EQUAL}" "original.y4m" "roundtrip.y4m" 0
+
   # Test matrix coefficients for gain map: default (6), override with flag (0 or 1), and invalid flag combo.
   "${AVIFGAINMAPUTIL}" combine "${INPUT_AVIF_GAINMAP_SDR}" "${INPUT_AVIF_GAINMAP_SDR}" "${AVIF_OUTPUT}" \
       -q 50 --qgain-map 60 > "${OUT_MSG}"
