@@ -5834,31 +5834,17 @@ static avifResult avifDecoderDataFindToneMappedImageItem(const avifDecoderData *
         if (!memcmp(item->type, "tmap", 4)) {
             // The tmap box should be associated (via 'iref'->'dimg') to two items:
             // the first one is the base image, the second one is the gain map.
-            uint32_t dimgItemIDs[2] = { 0, 0 };
-            uint32_t numDimgItemIDs = 0;
-            for (uint32_t otherItemIndex = 0; otherItemIndex < data->meta->items.count; ++otherItemIndex) {
-                avifDecoderItem * otherItem = data->meta->items.item[otherItemIndex];
-                uint32_t otherDimgIdx;
-                if (!avifIsDimgInput(item, otherItem->id, &otherDimgIdx)) {
-                    continue;
-                }
-                if (otherDimgIdx < 2) {
-                    AVIF_ASSERT_OR_RETURN(dimgItemIDs[otherDimgIdx] == 0);
-                    dimgItemIDs[otherDimgIdx] = otherItem->id;
-                }
-                numDimgItemIDs++;
-            }
-            // Even with numDimgItemIDs == 2, one of the ids could be 0 if there are duplicate entries in the 'dimg' box.
-            if (numDimgItemIDs != 2 || dimgItemIDs[0] == 0 || dimgItemIDs[1] == 0) {
+            if (item->dimgInputs.count != 2 || item->dimgInputs.id[0] == 0 || item->dimgInputs.id[1] == 0 ||
+                item->dimgInputs.id[0] == item->dimgInputs.id[1]) {
                 avifDiagnosticsPrintf(data->diag, "box[dimg] for 'tmap' item %d must have exactly 2 entries with distinct ids", item->id);
                 return AVIF_RESULT_INVALID_TONE_MAPPED_IMAGE;
             }
-            if (dimgItemIDs[0] != colorItem->id) {
+            if (item->dimgInputs.id[0] != colorItem->id) {
                 continue;
             }
 
             *toneMappedImageItem = item;
-            *gainMapItemID = dimgItemIDs[1];
+            *gainMapItemID = item->dimgInputs.id[1];
             return AVIF_RESULT_OK;
         }
     }
