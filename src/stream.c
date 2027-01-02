@@ -11,11 +11,6 @@
 // ---------------------------------------------------------------------------
 // avifROStream
 
-const uint8_t * avifROStreamCurrent(avifROStream * stream)
-{
-    return stream->raw->data + stream->offset;
-}
-
 void avifROStreamStart(avifROStream * stream, avifROData * raw, avifDiagnostics * diag, const char * diagContext)
 {
     stream->raw = raw;
@@ -43,13 +38,15 @@ size_t avifROStreamOffset(const avifROStream * stream)
     return stream->offset;
 }
 
-void avifROStreamSetOffset(avifROStream * stream, size_t offset)
+avifBool avifROStreamSetOffset(avifROStream * stream, size_t offset)
 {
     assert(stream->numUsedBitsInPartialByte == 0); // Byte alignment is required.
-    stream->offset = offset;
-    if (stream->offset > stream->raw->size) {
-        stream->offset = stream->raw->size;
+    if (offset > stream->raw->size) {
+        avifDiagnosticsPrintf(stream->diag, "%s: Failed to set offset to %zu, truncated data?", stream->diagContext, offset);
+        return AVIF_FALSE;
     }
+    stream->offset = offset;
+    return AVIF_TRUE;
 }
 
 avifBool avifROStreamSkip(avifROStream * stream, size_t byteCount)
@@ -71,8 +68,36 @@ avifBool avifROStreamRead(avifROStream * stream, uint8_t * data, size_t size)
         return AVIF_FALSE;
     }
 
-    memcpy(data, stream->raw->data + stream->offset, size);
+    if (size > 0) {
+        memcpy(data, stream->raw->data + stream->offset, size);
+        stream->offset += size;
+    }
+    return AVIF_TRUE;
+}
+
+avifBool avifROStreamReadData(avifROStream * stream, avifROData * data, size_t size)
+{
+    assert(stream->numUsedBitsInPartialByte == 0); // Byte alignment is required.
+    if (!avifROStreamHasBytesLeft(stream, size)) {
+        avifDiagnosticsPrintf(stream->diag, "%s: Failed to slice %zu bytes, truncated data?", stream->diagContext, size);
+        return AVIF_FALSE;
+    }
+
+    data->data = (size > 0) ? (stream->raw->data + stream->offset) : NULL;
+    data->size = size;
     stream->offset += size;
+    return AVIF_TRUE;
+}
+
+avifBool avifROStreamReadRemainingData(avifROStream * stream, avifROData * data)
+{
+    return avifROStreamReadData(stream, data, avifROStreamRemainingBytes(stream));
+}
+
+avifBool avifROStreamReadSubStream(avifROStream * parent, avifROStream * child, avifROData * childRaw, size_t size, const char * diagContext)
+{
+    AVIF_CHECK(avifROStreamReadData(parent, childRaw, size));
+    avifROStreamStart(child, childRaw, parent->diag, diagContext ? diagContext : parent->diagContext);
     return AVIF_TRUE;
 }
 
@@ -148,19 +173,40 @@ avifBool avifROStreamReadU64(avifROStream * stream, uint64_t * v)
 
 avifBool avifROStreamSkipBits(avifROStream * stream, size_t bitCount)
 {
-    if (stream->numUsedBitsInPartialByte != 0) {
-        assert(stream->numUsedBitsInPartialByte < 8);
-        const size_t padding = AVIF_MIN(8 - stream->numUsedBitsInPartialByte, bitCount);
-        stream->numUsedBitsInPartialByte = (stream->numUsedBitsInPartialByte + padding) % 8;
+    size_t partial = stream->numUsedBitsInPartialByte;
+    if (partial != 0) {
+        assert(partial < 8);
+        const size_t padding = AVIF_MIN(8 - partial, bitCount);
+        partial = (partial + padding) % 8;
         bitCount -= padding;
         if (bitCount == 0) {
+            stream->numUsedBitsInPartialByte = partial;
             return AVIF_TRUE;
         }
     }
-    const size_t num_bytes = (bitCount + 7) / 8;
-    AVIF_CHECK(avifROStreamSkip(stream, num_bytes));
+    const size_t num_bytes = bitCount / 8 + (bitCount % 8 != 0 ? 1 : 0);
+    if (!avifROStreamHasBytesLeft(stream, num_bytes)) {
+        avifDiagnosticsPrintf(stream->diag, "%s: Failed to skip %zu bytes, truncated data?", stream->diagContext, num_bytes);
+        return AVIF_FALSE;
+    }
+    stream->offset += num_bytes;
     stream->numUsedBitsInPartialByte = bitCount % 8;
     return AVIF_TRUE;
+}
+
+avifBool avifROStreamSkipToByteAlign(avifROStream * stream, avifBool requireZeroPadding)
+{
+    if (stream->numUsedBitsInPartialByte == 0) {
+        return AVIF_TRUE;
+    }
+    assert(stream->numUsedBitsInPartialByte < 8);
+    const size_t paddingBits = 8 - stream->numUsedBitsInPartialByte;
+    if (requireZeroPadding) {
+        uint32_t padding;
+        AVIF_CHECK(avifROStreamReadBitsU32(stream, &padding, paddingBits));
+        return padding == 0;
+    }
+    return avifROStreamSkipBits(stream, paddingBits);
 }
 
 avifBool avifROStreamReadBitsU8(avifROStream * stream, uint8_t * v, size_t bitCount)
@@ -197,7 +243,7 @@ avifBool avifROStreamReadBitsU32(avifROStream * stream, uint32_t * v, size_t bit
         bitCount -= numBits;
         // The stream bits are packed starting with the most significant bit of the first input byte.
         // This way, packed bits can be found in the same order in the bit stream.
-        const uint32_t bits = (*packedBits >> (8 - stream->numUsedBitsInPartialByte)) & ((1 << numBits) - 1);
+        const uint32_t bits = (*packedBits >> (8 - stream->numUsedBitsInPartialByte)) & ((1U << numBits) - 1U);
         // The value bits are ordered from the most significant bit to the least significant bit.
         // In the case where avifROStreamReadBitsU32() is used to parse the unsigned integer value *v
         // over multiple aligned bytes, this order corresponds to big endianness.
@@ -211,16 +257,66 @@ avifBool avifROStreamReadBitsU32(avifROStream * stream, uint32_t * v, size_t bit
     return AVIF_TRUE;
 }
 
+avifBool avifROStreamReadUleb128(avifROStream * stream, uint32_t * v)
+{
+    uint64_t val = 0;
+    uint32_t more;
+    uint32_t i = 0;
+
+    do {
+        uint32_t byte;
+        AVIF_CHECK(avifROStreamReadBitsU32(stream, &byte, 8));
+        more = byte & 0x80U;
+        val |= ((uint64_t)(byte & 0x7FU)) << i;
+        i += 7;
+    } while (more && i < 56);
+
+    if (val > UINT32_MAX || more) {
+        return AVIF_FALSE;
+    }
+
+    *v = (uint32_t)val;
+    return AVIF_TRUE;
+}
+
+avifBool avifROStreamReadUvlc(avifROStream * stream, uint32_t * v)
+{
+    uint32_t numBits = 0;
+    for (;;) {
+        uint32_t bit;
+        AVIF_CHECK(avifROStreamReadBitsU32(stream, &bit, 1));
+        if (bit) {
+            break;
+        }
+        if (++numBits == 32) {
+            return AVIF_FALSE;
+        }
+    }
+    if (numBits == 0) {
+        *v = 0;
+        return AVIF_TRUE;
+    }
+    uint32_t remainder;
+    AVIF_CHECK(avifROStreamReadBitsU32(stream, &remainder, numBits));
+    *v = ((1U << numBits) - 1U) + remainder;
+    return AVIF_TRUE;
+}
+
 avifBool avifROStreamReadString(avifROStream * stream, char * output, size_t outputSize)
 {
     assert(stream->numUsedBitsInPartialByte == 0); // Byte alignment is required.
 
     // Check for the presence of a null terminator in the stream.
-    size_t remainingBytes = avifROStreamRemainingBytes(stream);
-    const uint8_t * p = avifROStreamCurrent(stream);
+    const size_t remainingBytes = avifROStreamRemainingBytes(stream);
+    if (remainingBytes == 0) {
+        avifDiagnosticsPrintf(stream->diag, "%s: Failed to find a NULL terminator when reading a string", stream->diagContext);
+        return AVIF_FALSE;
+    }
+    const uint8_t * p = stream->raw->data + stream->offset;
+    size_t stringLen = 0;
     avifBool foundNullTerminator = AVIF_FALSE;
-    for (size_t i = 0; i < remainingBytes; ++i) {
-        if (p[i] == 0) {
+    for (; stringLen < remainingBytes; ++stringLen) {
+        if (p[stringLen] == 0) {
             foundNullTerminator = AVIF_TRUE;
             break;
         }
@@ -230,17 +326,18 @@ avifBool avifROStreamReadString(avifROStream * stream, char * output, size_t out
         return AVIF_FALSE;
     }
 
-    const char * streamString = (const char *)p;
-    size_t stringLen = strlen(streamString);
     stream->offset += stringLen + 1; // update the stream to have read the "whole string" in
 
     if (output && outputSize) {
         // clamp to our output buffer
-        if (stringLen >= outputSize) {
-            stringLen = outputSize - 1;
+        size_t copyLen = stringLen;
+        if (copyLen >= outputSize) {
+            copyLen = outputSize - 1;
         }
-        memcpy(output, streamString, stringLen);
-        output[stringLen] = 0;
+        if (copyLen > 0) {
+            memcpy(output, p, copyLen);
+        }
+        output[copyLen] = 0;
     }
     return AVIF_TRUE;
 }
@@ -486,15 +583,18 @@ avifResult avifRWStreamWriteU64(avifRWStream * stream, uint64_t v)
 avifResult avifRWStreamWriteZeros(avifRWStream * stream, size_t byteCount)
 {
     assert(stream->numUsedBitsInPartialByte == 0); // Byte alignment is required.
-    AVIF_CHECKRES(makeRoom(stream, byteCount));
-    memset(stream->raw->data + stream->offset, 0, byteCount);
-    stream->offset += byteCount;
+    if (byteCount > 0) {
+        AVIF_CHECKRES(makeRoom(stream, byteCount));
+        memset(stream->raw->data + stream->offset, 0, byteCount);
+        stream->offset += byteCount;
+    }
     return AVIF_RESULT_OK;
 }
 
 avifResult avifRWStreamWriteBits(avifRWStream * stream, uint32_t v, size_t bitCount)
 {
-    AVIF_CHECKERR(bitCount >= 32 || (v >> bitCount) == 0, AVIF_RESULT_INVALID_ARGUMENT);
+    AVIF_CHECKERR(bitCount <= 32, AVIF_RESULT_INVALID_ARGUMENT);
+    AVIF_CHECKERR(bitCount == 32 || (v >> bitCount) == 0, AVIF_RESULT_INVALID_ARGUMENT);
     while (bitCount) {
         if (stream->numUsedBitsInPartialByte == 0) {
             AVIF_CHECKRES(makeRoom(stream, 1)); // Book a new partial byte in the stream.
@@ -510,10 +610,10 @@ avifResult avifRWStreamWriteBits(avifRWStream * stream, uint32_t v, size_t bitCo
         // Order the input bits from the most significant bit to the least significant bit.
         // In the case where avifRWStreamWriteBits() is used to write the unsigned integer value v
         // over multiple aligned bytes, this order corresponds to big endianness.
-        const uint32_t bits = (v >> bitCount) & ((1 << numBits) - 1);
+        const uint32_t bits = (v >> bitCount) & ((1U << numBits) - 1U);
         // Pack bits starting with the most significant bit of the first output byte.
         // This way, packed bits can be found in the same order in the bit stream.
-        *packedBits |= bits << (8 - stream->numUsedBitsInPartialByte);
+        *packedBits |= (uint8_t)(bits << (8 - stream->numUsedBitsInPartialByte));
 
         if (stream->numUsedBitsInPartialByte == 8) {
             // Start a new partial byte the next time a bit is needed.

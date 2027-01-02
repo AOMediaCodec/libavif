@@ -10,11 +10,28 @@ avifResult avifGetExifTiffHeaderOffset(const uint8_t * exif, size_t exifSize, si
 {
     const uint8_t tiffHeaderBE[4] = { 'M', 'M', 0, 42 };
     const uint8_t tiffHeaderLE[4] = { 'I', 'I', 42, 0 };
-    exifSize = AVIF_MIN(exifSize, UINT32_MAX);
-    for (*offset = 0; *offset + 4 <= exifSize; ++*offset) {
-        if (!memcmp(&exif[*offset], tiffHeaderBE, 4) || !memcmp(&exif[*offset], tiffHeaderLE, 4)) {
+    *offset = 0;
+
+    avifROData raw = { exif, AVIF_MIN(exifSize, UINT32_MAX) };
+    avifROStream stream;
+    avifROStreamStart(&stream, &raw, NULL, NULL);
+
+    uint8_t window[4];
+    if (!avifROStreamRead(&stream, window, 4)) {
+        return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+    }
+    for (;; ++*offset) {
+        if (!memcmp(window, tiffHeaderBE, 4) || !memcmp(window, tiffHeaderLE, 4)) {
             return AVIF_RESULT_OK;
         }
+        uint8_t nextByte;
+        if (!avifROStreamRead(&stream, &nextByte, 1)) {
+            break;
+        }
+        window[0] = window[1];
+        window[1] = window[2];
+        window[2] = window[3];
+        window[3] = nextByte;
     }
     // Couldn't find the TIFF header
     return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
@@ -30,19 +47,27 @@ avifResult avifGetExifOrientationOffset(const uint8_t * exif, size_t exifSize, s
         return result;
     }
 
-    avifROData raw = { exif + *offset, exifSize - *offset };
-    const avifBool littleEndian = (raw.data[0] == 'I');
-    avifROStream stream;
-    avifROStreamStart(&stream, &raw, NULL, NULL);
+    avifROData fullRaw = { exif, exifSize };
+    avifROStream fullStream;
+    avifROStreamStart(&fullStream, &fullRaw, NULL, NULL);
 
-    // TIFF Header
-    uint32_t offsetTo0thIfd;
-    if (!avifROStreamSkip(&stream, 4) || // Skip tiffHeaderBE or tiffHeaderLE.
-        !avifROStreamReadU32Endianness(&stream, &offsetTo0thIfd, littleEndian)) {
+    avifROData raw;
+    avifROStream stream;
+    if (!avifROStreamSkip(&fullStream, *offset) ||
+        !avifROStreamReadSubStream(&fullStream, &stream, &raw, avifROStreamRemainingBytes(&fullStream), NULL)) {
         return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
     }
 
-    avifROStreamSetOffset(&stream, offsetTo0thIfd);
+    // TIFF Header
+    uint8_t byteOrder;
+    uint32_t offsetTo0thIfd;
+    if (!avifROStreamRead(&stream, &byteOrder, 1) || !avifROStreamSkip(&stream, 3)) {
+        return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+    }
+    const avifBool littleEndian = (byteOrder == 'I');
+    if (!avifROStreamReadU32Endianness(&stream, &offsetTo0thIfd, littleEndian) || !avifROStreamSetOffset(&stream, offsetTo0thIfd)) {
+        return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+    }
     uint16_t fieldCount;
     if (!avifROStreamReadU16Endianness(&stream, &fieldCount, littleEndian)) {
         return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
@@ -84,7 +109,13 @@ avifResult avifImageExtractExifOrientationToIrotImir(avifImage * image)
         return result;
     }
     if (offset < image->exif.size) {
-        const uint8_t orientation = image->exif.data[offset];
+        avifROData exifData = { image->exif.data, image->exif.size };
+        avifROStream stream;
+        avifROStreamStart(&stream, &exifData, NULL, NULL);
+        uint8_t orientation;
+        if (!avifROStreamSetOffset(&stream, offset) || !avifROStreamRead(&stream, &orientation, 1)) {
+            return AVIF_RESULT_INVALID_EXIF_PAYLOAD;
+        }
         // Mapping from Exif orientation as defined in JEITA CP-3451C section 4.6.4.A Orientation
         // to irot and imir boxes as defined in HEIF ISO/IEC 28002-12:2021 sections 6.5.10 and 6.5.12.
         switch (orientation) {
