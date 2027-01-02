@@ -20,11 +20,12 @@ avifROData FindBox(avifROData container_content, const char type[4]) {
                     /*diag=*/nullptr, /*diagContext=*/nullptr);
   avifBoxHeader header;
   while (avifROStreamReadBoxHeader(&stream, &header)) {
-    if (!memcmp(header.type, type, 4)) {
-      return {avifROStreamCurrent(&stream), header.size};
-    }
-    if (!avifROStreamSkip(&stream, header.size)) {
+    avifROData box;
+    if (!avifROStreamReadData(&stream, &box, header.size)) {
       break;
+    }
+    if (!memcmp(header.type, type, 4)) {
+      return box;
     }
   }
   return {nullptr, 0};

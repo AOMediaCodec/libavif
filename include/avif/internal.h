@@ -709,16 +709,19 @@ typedef struct avifROStream
     const char * diagContext;
 } avifROStream;
 
-const uint8_t * avifROStreamCurrent(avifROStream * stream);
 void avifROStreamStart(avifROStream * stream, avifROData * raw, avifDiagnostics * diag, const char * diagContext);
 size_t avifROStreamOffset(const avifROStream * stream);
-void avifROStreamSetOffset(avifROStream * stream, size_t offset);
+AVIF_NODISCARD avifBool avifROStreamSetOffset(avifROStream * stream, size_t offset);
 
 AVIF_NODISCARD avifBool avifROStreamHasBytesLeft(const avifROStream * stream, size_t byteCount);
 size_t avifROStreamRemainingBytes(const avifROStream * stream);
 // The following functions require byte alignment.
 AVIF_NODISCARD avifBool avifROStreamSkip(avifROStream * stream, size_t byteCount);
 AVIF_NODISCARD avifBool avifROStreamRead(avifROStream * stream, uint8_t * data, size_t size);
+AVIF_NODISCARD avifBool avifROStreamReadData(avifROStream * stream, avifROData * data, size_t size);
+AVIF_NODISCARD avifBool avifROStreamReadRemainingData(avifROStream * stream, avifROData * data);
+AVIF_NODISCARD avifBool
+avifROStreamReadSubStream(avifROStream * parent, avifROStream * child, avifROData * childRaw, size_t size, const char * diagContext);
 AVIF_NODISCARD avifBool avifROStreamReadU16(avifROStream * stream, uint16_t * v);
 AVIF_NODISCARD avifBool avifROStreamReadU16Endianness(avifROStream * stream, uint16_t * v, avifBool littleEndian);
 AVIF_NODISCARD avifBool avifROStreamReadU32(avifROStream * stream, uint32_t * v);
@@ -733,9 +736,12 @@ AVIF_NODISCARD avifBool avifROStreamReadVersionAndFlags(avifROStream * stream, u
 AVIF_NODISCARD avifBool avifROStreamReadAndEnforceVersion(avifROStream * stream, uint8_t enforcedVersion, uint32_t * flags); // flags ptr is optional
 // The following functions can read non-aligned bits.
 AVIF_NODISCARD avifBool avifROStreamSkipBits(avifROStream * stream, size_t bitCount);
+AVIF_NODISCARD avifBool avifROStreamSkipToByteAlign(avifROStream * stream, avifBool requireZeroPadding);
 AVIF_NODISCARD avifBool avifROStreamReadBitsU8(avifROStream * stream, uint8_t * v, size_t bitCount);
 AVIF_NODISCARD avifBool avifROStreamReadBitsU16(avifROStream * stream, uint16_t * v, size_t bitCount);
 AVIF_NODISCARD avifBool avifROStreamReadBitsU32(avifROStream * stream, uint32_t * v, size_t bitCount);
+AVIF_NODISCARD avifBool avifROStreamReadUleb128(avifROStream * stream, uint32_t * v);
+AVIF_NODISCARD avifBool avifROStreamReadUvlc(avifROStream * stream, uint32_t * v);
 
 typedef struct avifRWStream
 {

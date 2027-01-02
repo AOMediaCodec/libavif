@@ -342,6 +342,18 @@ endif()
 
 target_link_libraries(avif_obj PRIVATE avif_enable_warnings)
 
+if(CMAKE_C_COMPILER_ID STREQUAL "Clang" AND NOT MSVC AND CMAKE_C_COMPILER_VERSION VERSION_GREATER_EQUAL 18)
+    include(CheckCCompilerFlag)
+    check_c_compiler_flag(-Wunsafe-buffer-usage AVIF_HAS_WUNSAFE_BUFFER_USAGE)
+    if(AVIF_HAS_WUNSAFE_BUFFER_USAGE)
+        set(AVIF_SAFE_BUFFER_SRCS src/diag.c src/exif.c src/mem.c src/rawdata.c)
+        if(NOT AVIF_CODEC_AVM)
+            list(APPEND AVIF_SAFE_BUFFER_SRCS src/obu.c)
+        endif()
+        set_property(SOURCE ${AVIF_SAFE_BUFFER_SRCS} APPEND PROPERTY COMPILE_OPTIONS -Wunsafe-buffer-usage)
+    endif()
+endif()
+
 option(
     AVIF_ENABLE_COVERAGE
     "Enable code coverage. Requires LLVM and clang as compiler. Has no effect unless AVIF_BUILD_TESTS is ON. Use the 'avif_coverage' target to generate a coverage report."
