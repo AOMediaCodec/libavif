@@ -128,8 +128,9 @@ static avifBool y4mColorSpaceParse(const char * formatString, struct y4mFrameIte
 }
 
 // Returns an unsigned integer value parsed from [start:end[.
+// If requireFullMatch is AVIF_TRUE, every byte in [start:end[ must be a digit.
 // Returns -1 in case of failure.
-static int y4mReadUnsignedInt(const char * start, const char * end)
+static int y4mReadUnsignedInt(const char * start, const char * end, avifBool requireFullMatch)
 {
     const char * p = start;
     int64_t value = 0;
@@ -139,26 +140,31 @@ static int y4mReadUnsignedInt(const char * start, const char * end)
             return -1;
         }
     }
-    return (p == start) ? -1 : (int)value;
+    if (p == start) {
+        return -1;
+    }
+    if (requireFullMatch && p != end) {
+        return -1;
+    }
+    return (int)value;
 }
 
-// Note: this modifies framerateString
-static avifBool y4mFramerateParse(char * framerateString, avifAppSourceTiming * sourceTiming)
+static avifBool y4mFramerateParse(const char * framerateString, avifAppSourceTiming * sourceTiming)
 {
     if (framerateString[0] != 'F') {
         return AVIF_FALSE;
     }
-    ++framerateString; // skip past 'F'
+    const char * numStart = framerateString + 1; // skip past 'F'
 
-    char * colonLocation = strchr(framerateString, ':');
+    const char * colonLocation = strchr(numStart, ':');
     if (!colonLocation) {
         return AVIF_FALSE;
     }
-    *colonLocation = 0;
-    ++colonLocation;
+    const char * denStart = colonLocation + 1;
+    const char * denEnd = denStart + strlen(denStart);
 
-    int numerator = atoi(framerateString);
-    int denominator = atoi(colonLocation);
+    const int numerator = y4mReadUnsignedInt(numStart, colonLocation, /*requireFullMatch=*/AVIF_TRUE);
+    const int denominator = y4mReadUnsignedInt(denStart, denEnd, /*requireFullMatch=*/AVIF_TRUE);
     if ((numerator < 1) || (denominator < 1)) {
         return AVIF_FALSE;
     }
@@ -168,46 +174,43 @@ static avifBool y4mFramerateParse(char * framerateString, avifAppSourceTiming * 
     return AVIF_TRUE;
 }
 
-static avifBool getHeaderString(uint8_t * p, uint8_t * end, char * out, size_t maxChars)
+static avifBool y4mReadHeaderToken(const uint8_t * data, size_t size, size_t offset, char * out, size_t maxChars)
 {
-    uint8_t * headerEnd = p;
-    while ((*headerEnd != ' ') && (*headerEnd != '\n')) {
-        if (headerEnd >= end) {
-            return AVIF_FALSE;
-        }
-        ++headerEnd;
+    size_t tokenEnd = offset;
+    while ((tokenEnd < size) && (data[tokenEnd] != ' ') && (data[tokenEnd] != '\n')) {
+        ++tokenEnd;
     }
-    size_t formatLen = headerEnd - p;
-    if (formatLen > maxChars) {
+    if (tokenEnd >= size) {
+        return AVIF_FALSE;
+    }
+    const size_t tokenLen = tokenEnd - offset;
+    if (tokenLen > maxChars) {
         return AVIF_FALSE;
     }
 
-    strncpy(out, (const char *)p, formatLen);
-    out[formatLen] = 0;
+    memcpy(out, data + offset, tokenLen);
+    out[tokenLen] = '\0';
     return AVIF_TRUE;
 }
 
 static int y4mReadLine(FILE * inputFile, avifRWData * raw, const char * displayFilename)
 {
-    static const int maxBytes = Y4M_MAX_LINE_SIZE;
-    int bytesRead = 0;
-    uint8_t * front = raw->data;
+    const size_t maxBytes = (raw->size < Y4M_MAX_LINE_SIZE) ? raw->size : Y4M_MAX_LINE_SIZE;
+    size_t bytesRead = 0;
 
-    for (;;) {
-        if (fread(front, 1, 1, inputFile) != 1) {
+    while (bytesRead < maxBytes) {
+        if (fread(&raw->data[bytesRead], 1, 1, inputFile) != 1) {
             fprintf(stderr, "Failed to read line: %s\n", displayFilename);
-            break;
+            return -1;
         }
-
+        const uint8_t ch = raw->data[bytesRead];
         ++bytesRead;
         if (bytesRead >= maxBytes) {
             break;
         }
-
-        if (*front == '\n') {
-            return bytesRead;
+        if (ch == '\n') {
+            return (int)bytesRead;
         }
-        ++front;
     }
     return -1;
 }
@@ -245,13 +248,6 @@ static avifBool y4mClampSamples(avifImage * avif)
     }
     return samplesWereClamped;
 }
-
-#define ADVANCE(BYTES)    \
-    do {                  \
-        p += BYTES;       \
-        if (p >= end)     \
-            goto cleanup; \
-    } while (0)
 
 static avifBool y4mReadInternal(const char * inputFilename,
                                 avifBool ignoreAlpha,
@@ -309,27 +305,31 @@ static avifBool y4mReadInternal(const char * inputFilename,
             goto cleanup;
         }
 
-        uint8_t * end = raw.data + headerBytes;
-        uint8_t * p = raw.data;
+        const size_t headerSize = (size_t)headerBytes;
+        size_t offset = 0;
 
-        if (memcmp(p, "YUV4MPEG2 ", 10) != 0) {
+        if (memcmp(raw.data, "YUV4MPEG2 ", 10) != 0) {
             fprintf(stderr, "Not a y4m file: %s\n", frame.displayFilename);
             goto cleanup;
         }
-        ADVANCE(10); // skip past header
+        offset = 10; // skip past header
 
         char tmpBuffer[32];
 
-        while (p != end) {
-            switch (*p) {
+        while (offset < headerSize) {
+            switch (raw.data[offset]) {
                 case 'W': // width
-                    frame.width = y4mReadUnsignedInt((const char *)p + 1, (const char *)end);
+                    frame.width = y4mReadUnsignedInt((const char *)(raw.data + offset + 1),
+                                                     (const char *)(raw.data + headerSize),
+                                                     /*requireFullMatch=*/AVIF_FALSE);
                     break;
                 case 'H': // height
-                    frame.height = y4mReadUnsignedInt((const char *)p + 1, (const char *)end);
+                    frame.height = y4mReadUnsignedInt((const char *)(raw.data + offset + 1),
+                                                      (const char *)(raw.data + headerSize),
+                                                      /*requireFullMatch=*/AVIF_FALSE);
                     break;
                 case 'C': // color space
-                    if (!getHeaderString(p, end, tmpBuffer, 31)) {
+                    if (!y4mReadHeaderToken(raw.data, headerSize, offset, tmpBuffer, sizeof(tmpBuffer) - 1)) {
                         fprintf(stderr, "Bad y4m header: %s\n", frame.displayFilename);
                         goto cleanup;
                     }
@@ -339,7 +339,7 @@ static avifBool y4mReadInternal(const char * inputFilename,
                     }
                     break;
                 case 'F': // framerate
-                    if (!getHeaderString(p, end, tmpBuffer, 31)) {
+                    if (!y4mReadHeaderToken(raw.data, headerSize, offset, tmpBuffer, sizeof(tmpBuffer) - 1)) {
                         fprintf(stderr, "Bad y4m header: %s\n", frame.displayFilename);
                         goto cleanup;
                     }
@@ -349,7 +349,7 @@ static avifBool y4mReadInternal(const char * inputFilename,
                     }
                     break;
                 case 'X':
-                    if (!getHeaderString(p, end, tmpBuffer, 31)) {
+                    if (!y4mReadHeaderToken(raw.data, headerSize, offset, tmpBuffer, sizeof(tmpBuffer) - 1)) {
                         fprintf(stderr, "Bad y4m header: %s\n", frame.displayFilename);
                         goto cleanup;
                     }
@@ -362,18 +362,21 @@ static avifBool y4mReadInternal(const char * inputFilename,
             }
 
             // Advance past header section
-            while ((*p != '\n') && (*p != ' ')) {
-                ADVANCE(1);
+            while ((offset < headerSize) && (raw.data[offset] != '\n') && (raw.data[offset] != ' ')) {
+                ++offset;
             }
-            if (*p == '\n') {
+            if (offset >= headerSize) {
+                goto cleanup;
+            }
+            if (raw.data[offset] == '\n') {
                 // Done with y4m header
                 break;
             }
 
-            ADVANCE(1);
+            ++offset;
         }
 
-        if (*p != '\n') {
+        if ((offset >= headerSize) || (raw.data[offset] != '\n')) {
             fprintf(stderr, "Truncated y4m header (no newline): %s\n", frame.displayFilename);
             goto cleanup;
         }
@@ -429,14 +432,14 @@ static avifBool y4mReadInternal(const char * inputFilename,
 
     for (int plane = AVIF_CHAN_Y; plane <= AVIF_CHAN_A; ++plane) {
         uint32_t planeHeight = avifImagePlaneHeight(avif, plane); // 0 for A if no alpha and 0 for UV if 4:0:0.
-        uint32_t planeWidthBytes = avifImagePlaneWidth(avif, plane) << (avif->depth > 8);
+        size_t planeWidthBytes = (size_t)avifImagePlaneWidth(avif, plane) << (avif->depth > 8);
         uint8_t * row = avifImagePlane(avif, plane);
         uint32_t rowBytes = avifImagePlaneRowBytes(avif, plane);
         for (uint32_t y = 0; y < planeHeight; ++y) {
-            uint32_t bytesRead = (uint32_t)fread(row, 1, planeWidthBytes, frame.inputFile);
+            size_t bytesRead = fread(row, 1, planeWidthBytes, frame.inputFile);
             if (bytesRead != planeWidthBytes) {
                 fprintf(stderr,
-                        "Failed to read y4m row (not enough data, wanted %" PRIu32 ", got %" PRIu32 "): %s\n",
+                        "Failed to read y4m row (not enough data, wanted %" AVIF_FMT_ZU ", got %" AVIF_FMT_ZU "): %s\n",
                         planeWidthBytes,
                         bytesRead,
                         frame.displayFilename);
@@ -465,7 +468,10 @@ cleanup:
         }
 
         if (result && frame.inputFile) {
-            ungetc(fgetc(frame.inputFile), frame.inputFile); // Kick frame.inputFile to force EOF
+            int nextChar = fgetc(frame.inputFile);
+            if (nextChar != EOF) {
+                ungetc(nextChar, frame.inputFile);
+            }
 
             if (!feof(frame.inputFile)) {
                 // Remember y4m state for next time
@@ -627,7 +633,7 @@ avifBool y4mWrite(const char * outputFilename, const avifImage * avif)
     }
 
     avifBool success = AVIF_TRUE;
-    if (fprintf(f, "YUV4MPEG2 W%d H%d F25:1 Ip A0:0 %s %s\nFRAME\n", avif->width, avif->height, y4mHeaderFormat, rangeString) < 0) {
+    if (fprintf(f, "YUV4MPEG2 W%u H%u F25:1 Ip A0:0 %s %s\nFRAME\n", avif->width, avif->height, y4mHeaderFormat, rangeString) < 0) {
         fprintf(stderr, "Cannot write to file: %s\n", outputFilename);
         success = AVIF_FALSE;
         goto cleanup;
@@ -636,12 +642,12 @@ avifBool y4mWrite(const char * outputFilename, const avifImage * avif)
     const int lastPlane = writeAlpha ? AVIF_CHAN_A : AVIF_CHAN_V;
     for (int plane = AVIF_CHAN_Y; plane <= lastPlane; ++plane) {
         uint32_t planeHeight = avifImagePlaneHeight(avif, plane); // 0 for UV if 4:0:0.
-        uint32_t planeWidthBytes = avifImagePlaneWidth(avif, plane) << (avif->depth > 8);
+        size_t planeWidthBytes = (size_t)avifImagePlaneWidth(avif, plane) << (avif->depth > 8);
         const uint8_t * row = avifImagePlane(avif, plane);
         uint32_t rowBytes = avifImagePlaneRowBytes(avif, plane);
         for (uint32_t y = 0; y < planeHeight; ++y) {
             if (fwrite(row, 1, planeWidthBytes, f) != planeWidthBytes) {
-                fprintf(stderr, "Failed to write %" PRIu32 " bytes: %s\n", planeWidthBytes, outputFilename);
+                fprintf(stderr, "Failed to write %" AVIF_FMT_ZU " bytes: %s\n", planeWidthBytes, outputFilename);
                 success = AVIF_FALSE;
                 goto cleanup;
             }

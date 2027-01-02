@@ -1,7 +1,9 @@
 // Copyright 2022 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <fstream>
 #include <sstream>
+#include <string>
 #include <tuple>
 
 #include "avif/avif.h"
@@ -118,6 +120,49 @@ INSTANTIATE_TEST_SUITE_P(AlphaCombinations, Y4mTest,
                                  Values(AVIF_PIXEL_FORMAT_YUV444),
                                  Values(AVIF_RANGE_LIMITED, AVIF_RANGE_FULL),
                                  /*create_alpha=*/Values(true)));
+
+TEST(Y4mMalformedTest, InvalidHeadersAndFramerateOverflow) {
+  const std::string cases[] = {
+      // Truncated header without trailing newline.
+      "YUV4MPEG2 W2 H2 C420",
+      // Header ending mid-token without delimiter.
+      "YUV4MPEG2 W2 H2 C",
+      // Framerate overflowing 32-bit int (previously UB via atoi;
+      // 4294967297 = 2^32 + 1 wraps (int)strtol to 1 on LP64 and succeeded).
+      "YUV4MPEG2 W2 H2 F4294967297:1 C420\nFRAME\n012345",
+      "YUV4MPEG2 W2 H2 F1:4294967297 C420\nFRAME\n012345",
+      "YUV4MPEG2 W2 H2 F99999999999999999999:1 C420\nFRAME\n012345",
+      // Framerate with non-numeric trailing characters.
+      "YUV4MPEG2 W2 H2 F25abc:1 C420\nFRAME\n012345",
+      "YUV4MPEG2 W2 H2 F25:1xyz C420\nFRAME\n012345",
+      // Zero numerator or denominator.
+      "YUV4MPEG2 W2 H2 F0:1 C420\nFRAME\n012345",
+      "YUV4MPEG2 W2 H2 F25:0 C420\nFRAME\n012345",
+      // Overly long color space token (>31 chars).
+      "YUV4MPEG2 W2 H2 C42000000000000000000000000000000000\nFRAME\n012345",
+      // Missing dimensions.
+      "YUV4MPEG2 C420\nFRAME\n012345",
+      // Truncated frame pixel payload.
+      "YUV4MPEG2 W4 H4 C444\nFRAME\nabc",
+  };
+
+  for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+    const std::string file_path = testing::TempDir() +
+                                  "avify4mtest_malformed_" + std::to_string(i) +
+                                  ".y4m";
+    std::ofstream out(file_path, std::ios::binary);
+    out.write(cases[i].data(), static_cast<std::streamsize>(cases[i].size()));
+    out.close();
+
+    ImagePtr decoded(avifImageCreateEmpty());
+    ASSERT_NE(decoded, nullptr);
+    avifAppSourceTiming timing;
+    EXPECT_FALSE(y4mRead(file_path.c_str(), /*ignoreAlpha=*/AVIF_FALSE,
+                         AVIF_DEFAULT_IMAGE_SIZE_LIMIT, decoded.get(), &timing,
+                         /*iter=*/nullptr))
+        << "Case " << i << " unexpectedly succeeded";
+  }
+}
 
 }  // namespace
 }  // namespace avif
