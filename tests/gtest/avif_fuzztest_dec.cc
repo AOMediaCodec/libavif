@@ -13,6 +13,8 @@
 #include "gtest/gtest.h"
 
 using ::fuzztest::Arbitrary;
+using ::fuzztest::ElementOf;
+using ::fuzztest::InRange;
 
 namespace avif {
 namespace testutil {
@@ -91,6 +93,66 @@ FUZZ_TEST(DecodeAvifTest, Decode)
     .WithDomains(ArbitraryImageWithSeeds({AVIF_APP_FILE_FORMAT_AVIF}),
                  /*is_persistent=*/Arbitrary<bool>(),
                  ArbitraryAvifDecoderPossiblyNoContent());
+
+//------------------------------------------------------------------------------
+
+// Decodes an arbitrary sequence of bytes and converts each decoded frame to
+// RGB with various conversion settings. No existing fuzz target exercised the
+// avifImageYUVToRGB() conversion on decoder outputs coming from crafted files.
+void DecodeToRGB(const std::string& arbitrary_bytes, bool is_persistent,
+                 DecoderPtr decoder, int rgb_depth, int rgb_format,
+                 avifChromaUpsampling upsampling, bool alpha_premultiplied,
+                 bool avoid_libyuv, int max_threads) {
+  ASSERT_FALSE(GetSeedDataDirs().empty());  // Make sure seeds are available.
+
+  const uint8_t* data =
+      reinterpret_cast<const uint8_t*>(arbitrary_bytes.data());
+  avifIO* const io = avifIOCreateMemoryReader(data, arbitrary_bytes.size());
+  if (io == nullptr) return;
+  // The Chrome's avifIO object is not persistent.
+  io->persistent = is_persistent;
+  avifDecoderSetIO(decoder.get(), io);
+
+  avifResult result = avifDecoderParse(decoder.get());
+  // AVIF_RESULT_INTERNAL_ERROR means a broken invariant and should not happen.
+  ASSERT_NE(result, AVIF_RESULT_INTERNAL_ERROR);
+  if (result != AVIF_RESULT_OK) return;
+
+  while ((result = avifDecoderNextImage(decoder.get())) == AVIF_RESULT_OK) {
+    // Converting every decoded frame to RGB exercises the whole decode and
+    // conversion pipeline, including any inconsistent image state that a
+    // crafted file may lead to.
+    AvifRgbImage rgb(decoder->image, rgb_depth,
+                     static_cast<avifRGBFormat>(rgb_format));
+    rgb.chromaUpsampling = upsampling;
+    rgb.alphaPremultiplied = alpha_premultiplied;
+    rgb.avoidLibYUV = avoid_libyuv;
+    rgb.maxThreads = max_threads;
+
+    // Some CICP matrix coefficients legitimately lead to a conversion error
+    // for some pixel formats, but never to an internal error.
+    ASSERT_NE(avifImageYUVToRGB(decoder->image, &rgb),
+              AVIF_RESULT_INTERNAL_ERROR);
+  }
+  // AVIF_RESULT_INTERNAL_ERROR means a broken invariant and should not happen.
+  ASSERT_NE(result, AVIF_RESULT_INTERNAL_ERROR);
+}
+
+FUZZ_TEST(DecodeAvifTest, DecodeToRGB)
+    .WithDomains(ArbitraryImageWithSeeds({AVIF_APP_FILE_FORMAT_AVIF}),
+                 /*is_persistent=*/Arbitrary<bool>(),
+                 ArbitraryAvifDecoderPossiblyNoContent(),
+                 /*rgb_depth=*/ElementOf({8, 10, 12, 16}),
+                 InRange(0, int{AVIF_RGB_FORMAT_COUNT} - 1),
+                 /*upsampling=*/
+                 ElementOf({AVIF_CHROMA_UPSAMPLING_AUTOMATIC,
+                            AVIF_CHROMA_UPSAMPLING_FASTEST,
+                            AVIF_CHROMA_UPSAMPLING_BEST_QUALITY,
+                            AVIF_CHROMA_UPSAMPLING_NEAREST,
+                            AVIF_CHROMA_UPSAMPLING_BILINEAR}),
+                 /*alpha_premultiplied=*/Arbitrary<bool>(),
+                 /*avoid_libyuv=*/Arbitrary<bool>(),
+                 /*max_threads=*/ElementOf({0, 1, 2}));
 
 //------------------------------------------------------------------------------
 
