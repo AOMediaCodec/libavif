@@ -36,6 +36,9 @@ avifBool avifJPEGWrite(const char * outputFilename, const avifImage * avif, int 
 #if defined(AVIF_ENABLE_JPEG_GAIN_MAP_CONVERSION)
 // Parses XMP gain map metadata. Visible for testing.
 avifBool avifJPEGParseGainMapXMP(const uint8_t * xmpData, size_t xmpSize, avifGainMap * gainMap, avifBool * isAppleGainMap);
+
+// Searches for the HDR headroom in the Exif metadata for JPEGs captured on iPhones. Visible for testing.
+avifBool avifGetExifAppleHeadroom(const avifROData * exif, double * altHeadroom);
 #endif
 
 #ifdef __cplusplus
