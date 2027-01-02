@@ -178,6 +178,10 @@ void avifImageCopyNoAlloc(avifImage * dstImage, const avifImage * srcImage);
 // Ignores the gainMap field.
 void avifImageCopySamples(avifImage * dstImage, const avifImage * srcImage, avifPlanesFlags planes);
 
+// Reserves space for additionalCount opaque image item properties and returns a pointer to the first
+// newly zero-initialized slot in *outProperties (unchanged when additionalCount == 0).
+avifResult avifImageExtendProperties(avifImage * image, size_t additionalCount, avifImageItemProperty ** outProperties);
+
 // Appends an opaque image item property.
 avifResult avifImagePushProperty(avifImage * image,
                                  const uint8_t boxtype[4],
