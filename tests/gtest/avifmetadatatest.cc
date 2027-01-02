@@ -527,6 +527,93 @@ TEST(MetadataTest, AuxlWithMultipleTargets) {
 }
 
 //------------------------------------------------------------------------------
+// Exif parser bounds-checking tests
+
+TEST(MetadataTest, ExifNullAndShortInputs) {
+  size_t offset = 123;
+  EXPECT_EQ(avifGetExifTiffHeaderOffset(nullptr, 0, nullptr),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(avifGetExifTiffHeaderOffset(nullptr, 0, &offset),
+            AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+  EXPECT_EQ(offset, 0u);
+  EXPECT_EQ(avifGetExifTiffHeaderOffset(nullptr, 16, &offset),
+            AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+
+  const uint8_t kTooShort[] = {'M', 'M', 0};
+  EXPECT_EQ(avifGetExifTiffHeaderOffset(kTooShort, sizeof(kTooShort), &offset),
+            AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+  EXPECT_EQ(avifGetExifOrientationOffset(kTooShort, sizeof(kTooShort), &offset),
+            AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+
+  EXPECT_EQ(avifSetExifOrientation(nullptr, 1), AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(avifImageExtractExifOrientationToIrotImir(nullptr),
+            AVIF_RESULT_INVALID_ARGUMENT);
+}
+
+TEST(MetadataTest, ExifInvalidIfd0Offset) {
+  size_t offset = 0;
+
+  // IFD0 offset=6 overlaps the 8-byte TIFF header; bytes [6..7] are {0, 0},
+  // so reading fieldCount at offset 6 previously succeeded with 0 entries and
+  // returned AVIF_RESULT_OK instead of AVIF_RESULT_INVALID_EXIF_PAYLOAD.
+  const uint8_t kOverlapSix[] = {'I', 'I', 42, 0, 6, 0, 0, 0};
+  EXPECT_EQ(
+      avifGetExifOrientationOffset(kOverlapSix, sizeof(kOverlapSix), &offset),
+      AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+
+  // IFD0 offset=0 and offset=4 also overlap the 8-byte TIFF header.
+  const uint8_t kOverlapZero[] = {'M', 'M', 0, 42, 0, 0, 0, 0, 0, 0};
+  EXPECT_EQ(
+      avifGetExifOrientationOffset(kOverlapZero, sizeof(kOverlapZero), &offset),
+      AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+
+  const uint8_t kOverlapFour[] = {'I', 'I', 42, 0, 4, 0, 0, 0, 0, 0};
+  EXPECT_EQ(
+      avifGetExifOrientationOffset(kOverlapFour, sizeof(kOverlapFour), &offset),
+      AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+
+  // IFD0 offset beyond payload length.
+  const uint8_t kOutOfBounds[] = {'M', 'M', 0, 42, 0xFF, 0xFF, 0xFF, 0xFF};
+  EXPECT_EQ(
+      avifGetExifOrientationOffset(kOutOfBounds, sizeof(kOutOfBounds), &offset),
+      AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+}
+
+TEST(MetadataTest, ExifTruncatedIfdEntry) {
+  // Claims 2 IFD entries (24 bytes) but provides only 4 bytes after fieldCount.
+  const uint8_t kTruncatedIfd[] = {
+      'M',  'M',  0, 42,  // TIFF header
+      0,    0,    0, 8,   // IFD0 offset = 8
+      0,    2,            // fieldCount = 2
+      0x01, 0x12, 0, 3    // truncated entry
+  };
+  size_t offset = 0;
+  EXPECT_EQ(avifGetExifOrientationOffset(kTruncatedIfd, sizeof(kTruncatedIfd),
+                                         &offset),
+            AVIF_RESULT_INVALID_EXIF_PAYLOAD);
+}
+
+TEST(MetadataTest, ExifOrientationWithLeadingPrefix) {
+  // Valid big-endian Exif preceded by 6-byte "Exif\0\0" header, orientation=6.
+  const uint8_t kPrefixedExif[] = {
+      'E',  'x',  'i',  'f',  0, 0,  // 6-byte prefix
+      'M',  'M',  0,    42,          // TIFF header at offset 6
+      0,    0,    0,    8,           // IFD0 offset = 8 (file offset 14)
+      0,    1,                       // fieldCount = 1
+      0x01, 0x12,                    // tag = Orientation
+      0x00, 0x03,                    // type = SHORT
+      0x00, 0x00, 0x00, 0x01,        // count = 1
+      0x00, 0x06, 0x00, 0x00         // value = 6 (byte at offset 6+20-3=25)
+  };
+  size_t offset = 0;
+  ASSERT_EQ(avifGetExifOrientationOffset(kPrefixedExif, sizeof(kPrefixedExif),
+                                         &offset),
+            AVIF_RESULT_OK);
+  ASSERT_LT(offset, sizeof(kPrefixedExif));
+  EXPECT_EQ(kPrefixedExif[offset], 6u);
+}
+
+//------------------------------------------------------------------------------
 
 }  // namespace
 }  // namespace avif
