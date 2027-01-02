@@ -101,12 +101,14 @@ static avifResult avifIOMemoryReaderRead(struct avifIO * io, uint32_t readFlags,
 {
     // printf("avifIOMemoryReaderRead offset %" PRIu64 " size %zu\n", offset, size);
 
-    if (readFlags != 0) {
-        // Unsupported readFlags
+    if (io == NULL || out == NULL || readFlags != 0) {
         return AVIF_RESULT_IO_ERROR;
     }
 
     avifIOMemoryReader * reader = (avifIOMemoryReader *)io;
+    if (reader->rodata.data == NULL && reader->rodata.size > 0) {
+        return AVIF_RESULT_IO_ERROR;
+    }
 
     // Sanitize/clamp incoming request
     if (offset > reader->rodata.size) {
@@ -132,6 +134,10 @@ static void avifIOMemoryReaderDestroy(struct avifIO * io)
 
 avifIO * avifIOCreateMemoryReader(const uint8_t * data, size_t size)
 {
+    if (data == NULL && size > 0) {
+        return NULL;
+    }
+
     avifIOMemoryReader * reader = (avifIOMemoryReader *)avifCalloc(1, sizeof(avifIOMemoryReader));
     if (reader == NULL) {
         return NULL;
@@ -159,12 +165,14 @@ static avifResult avifIOFileReaderRead(struct avifIO * io, uint32_t readFlags, u
 {
     // printf("avifIOFileReaderRead offset %" PRIu64 " size %zu\n", offset, size);
 
-    if (readFlags != 0) {
-        // Unsupported readFlags
+    if (io == NULL || out == NULL || readFlags != 0) {
         return AVIF_RESULT_IO_ERROR;
     }
 
     avifIOFileReader * reader = (avifIOFileReader *)io;
+    if (reader->f == NULL) {
+        return AVIF_RESULT_IO_ERROR;
+    }
 
     // Sanitize/clamp incoming request
     if (offset > reader->io.sizeHint) {
@@ -202,14 +210,23 @@ static avifResult avifIOFileReaderRead(struct avifIO * io, uint32_t readFlags, u
 
 static void avifIOFileReaderDestroy(struct avifIO * io)
 {
+    if (io == NULL) {
+        return;
+    }
     avifIOFileReader * reader = (avifIOFileReader *)io;
-    fclose(reader->f);
+    if (reader->f != NULL) {
+        fclose(reader->f);
+    }
     avifRWDataFree(&reader->buffer);
     avifFree(io);
 }
 
 avifIO * avifIOCreateFileReader(const char * filename)
 {
+    if (filename == NULL) {
+        return NULL;
+    }
+
     FILE * f = fopen(filename, "rb");
     if (!f) {
         return NULL;
