@@ -1,9 +1,11 @@
 // Copyright 2023 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <cfloat>
 #include <cmath>
 #include <fstream>
 #include <iostream>
+#include <limits>
 
 #include "avif/internal.h"
 #include "aviftest_helpers.h"
@@ -71,6 +73,62 @@ TEST(RgbToRgbConversion, Identity) {
                      {{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}},
                      kEpsilon);
   }
+  double ebu_coeffs[3][3];
+  ASSERT_TRUE(avifColorPrimariesComputeRGBToRGBMatrix(
+      AVIF_COLOR_PRIMARIES_EBU3213, AVIF_COLOR_PRIMARIES_EBU3213, ebu_coeffs));
+  ExpectMatrixNear(ebu_coeffs,
+                   {{{1.0, 0.0, 0.0}, {0.0, 1.0, 0.0}, {0.0, 0.0, 1.0}}},
+                   kEpsilon);
+}
+
+TEST(ColorConvertTest, NullArguments) {
+  EXPECT_FALSE(avifColorPrimariesComputeRGBToXYZD50Matrix(
+      AVIF_COLOR_PRIMARIES_BT709, nullptr));
+  EXPECT_FALSE(avifColorPrimariesComputeXYZD50ToRGBMatrix(
+      AVIF_COLOR_PRIMARIES_BT709, nullptr));
+  EXPECT_FALSE(avifColorPrimariesComputeRGBToRGBMatrix(
+      AVIF_COLOR_PRIMARIES_BT709, AVIF_COLOR_PRIMARIES_BT2020, nullptr));
+
+  double coeffs[3][3];
+  ASSERT_TRUE(avifColorPrimariesComputeRGBToRGBMatrix(
+      AVIF_COLOR_PRIMARIES_BT2020, AVIF_COLOR_PRIMARIES_BT709, coeffs));
+  float rgba[4] = {0.25f, 0.5f, 0.75f, 1.0f};
+  avifLinearRGBConvertColorSpace(nullptr, coeffs);
+  avifLinearRGBConvertColorSpace(rgba, nullptr);
+  EXPECT_EQ(rgba[0], 0.25f);
+  EXPECT_EQ(rgba[1], 0.5f);
+  EXPECT_EQ(rgba[2], 0.75f);
+  EXPECT_EQ(rgba[3], 1.0f);
+}
+
+TEST(ColorConvertTest, LargeFiniteRGBDoesNotOverflowFloat) {
+  double coeffs[3][3];
+  // BT.2020 -> BT.709 has coeffs[0][0] ~= 1.6605 > 1.0.
+  ASSERT_TRUE(avifColorPrimariesComputeRGBToRGBMatrix(
+      AVIF_COLOR_PRIMARIES_BT2020, AVIF_COLOR_PRIMARIES_BT709, coeffs));
+
+  float pos_rgba[4] = {FLT_MAX, 0.0f, 0.0f, 0.5f};
+  avifLinearRGBConvertColorSpace(pos_rgba, coeffs);
+  EXPECT_TRUE(std::isfinite(pos_rgba[0]));
+  EXPECT_EQ(pos_rgba[0], FLT_MAX);
+  EXPECT_TRUE(std::isfinite(pos_rgba[1]));
+  EXPECT_TRUE(std::isfinite(pos_rgba[2]));
+  EXPECT_EQ(pos_rgba[3], 0.5f);
+
+  float neg_rgba[4] = {-FLT_MAX, 0.0f, 0.0f, 0.25f};
+  avifLinearRGBConvertColorSpace(neg_rgba, coeffs);
+  EXPECT_TRUE(std::isfinite(neg_rgba[0]));
+  EXPECT_EQ(neg_rgba[0], -FLT_MAX);
+  EXPECT_TRUE(std::isfinite(neg_rgba[1]));
+  EXPECT_TRUE(std::isfinite(neg_rgba[2]));
+  EXPECT_EQ(neg_rgba[3], 0.25f);
+
+  // NaN inputs continue to propagate so callers such as gain map tone mapping
+  // can detect degenerate NaN pixels.
+  float nan_rgba[4] = {std::numeric_limits<float>::quiet_NaN(), 0.0f, 0.0f,
+                       1.0f};
+  avifLinearRGBConvertColorSpace(nan_rgba, coeffs);
+  EXPECT_TRUE(std::isnan(nan_rgba[0]));
 }
 
 TEST(ColorPrimariesComputeRGBToRGBMatrix, GoldenValues) {

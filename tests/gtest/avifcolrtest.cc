@@ -3,6 +3,7 @@
 
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <string>
 #include <utility>
@@ -257,6 +258,285 @@ TEST(TransferCharacteristicsTest, HLGClamping) {
   EXPECT_EQ(all_neg[0], 0.0f);
   EXPECT_EQ(all_neg[1], 0.0f);
   EXPECT_EQ(all_neg[2], 0.0f);
+}
+
+TEST(TransferCharacteristicsTest, ClampsOutOfRangeInputs) {
+  const float kPosInf = std::numeric_limits<float>::infinity();
+  const float kNegInf = -std::numeric_limits<float>::infinity();
+  const float kHighGammas[] = {1.5f, 2.0f, 100.0f, kPosInf};
+  const float kHighLinears[] = {2.0f, 1000.0f / 203.0f, 10000.0f / 203.0f,
+                                std::numeric_limits<float>::max(), kPosInf};
+  const float kNegInputs[] = {-1.0f, -std::numeric_limits<float>::max(),
+                              kNegInf};
+
+  for (int tc_idx = 0; tc_idx <= kMaxTransferCharacteristic; ++tc_idx) {
+    const avifTransferCharacteristics tc = (avifTransferCharacteristics)tc_idx;
+    if (tc == AVIF_TRANSFER_CHARACTERISTICS_IEC61966) {
+      // IEC 61966-2-4 (xvYCC) is intentionally unbounded for extended range.
+      continue;
+    }
+    SCOPED_TRACE("transfer characteristics: " + std::to_string(tc));
+
+    avifTransferFunction to_linear;
+    avifTransferFunctionInitGammaToLinear(&to_linear, tc,
+                                          AVIF_COLOR_PRIMARIES_BT2020);
+    avifTransferFunction to_gamma;
+    avifTransferFunctionInitLinearToGamma(&to_gamma, tc,
+                                          AVIF_COLOR_PRIMARIES_BT2020);
+
+    const float expected_max_linear = ApplyGrayTransfer(to_linear, 1.0f);
+    for (const float g : kHighGammas) {
+      const float linear = ApplyGrayTransfer(to_linear, g);
+      EXPECT_TRUE(std::isfinite(linear)) << "gamma=" << g;
+      EXPECT_NEAR(linear, expected_max_linear, 1e-5f) << "gamma=" << g;
+    }
+
+    for (const float lin : kHighLinears) {
+      const float gamma = ApplyGrayTransfer(to_gamma, lin);
+      EXPECT_TRUE(std::isfinite(gamma)) << "linear=" << lin;
+      EXPECT_GE(gamma, 0.0f) << "linear=" << lin;
+      EXPECT_LE(gamma, 1.0f) << "linear=" << lin;
+      if (lin >= expected_max_linear) {
+        EXPECT_NEAR(gamma, 1.0f, 1e-5f) << "linear=" << lin;
+      }
+    }
+
+    const float expected_min_linear =
+        (tc == AVIF_TRANSFER_CHARACTERISTICS_BT1361)
+            ? -0.25f
+            : ApplyGrayTransfer(to_linear, 0.0f);
+    const float expected_min_gamma =
+        (tc == AVIF_TRANSFER_CHARACTERISTICS_BT1361) ? -0.25f : 0.0f;
+    for (const float v : kNegInputs) {
+      const float linear = ApplyGrayTransfer(to_linear, v);
+      EXPECT_TRUE(std::isfinite(linear)) << "gamma=" << v;
+      EXPECT_NEAR(linear, expected_min_linear, 1e-6f) << "gamma=" << v;
+
+      const float gamma = ApplyGrayTransfer(to_gamma, v);
+      EXPECT_TRUE(std::isfinite(gamma)) << "linear=" << v;
+      EXPECT_NEAR(gamma, expected_min_gamma, 1e-6f) << "linear=" << v;
+    }
+  }
+}
+
+TEST(TransferCharacteristicsTest, NaNInputsDoNotPropagateOrReturnPeakWhite) {
+  const float kNaN = std::numeric_limits<float>::quiet_NaN();
+
+  for (int tc_idx = 0; tc_idx <= kMaxTransferCharacteristic; ++tc_idx) {
+    const avifTransferCharacteristics tc = (avifTransferCharacteristics)tc_idx;
+    SCOPED_TRACE("transfer characteristics: " + std::to_string(tc));
+
+    avifTransferFunction to_linear;
+    avifTransferFunctionInitGammaToLinear(&to_linear, tc,
+                                          AVIF_COLOR_PRIMARIES_BT2020);
+    avifTransferFunction to_gamma;
+    avifTransferFunctionInitLinearToGamma(&to_gamma, tc,
+                                          AVIF_COLOR_PRIMARIES_BT2020);
+
+    const float expected_linear = ApplyGrayTransfer(to_linear, 0.0f);
+    const float lin_from_nan = ApplyGrayTransfer(to_linear, kNaN);
+    EXPECT_FALSE(std::isnan(lin_from_nan));
+    EXPECT_NEAR(lin_from_nan, expected_linear, 1e-6f);
+
+    const float gamma_from_nan = ApplyGrayTransfer(to_gamma, kNaN);
+    EXPECT_FALSE(std::isnan(gamma_from_nan));
+    EXPECT_EQ(gamma_from_nan, 0.0f);
+  }
+
+  // In HLG inverse EOTF, a single NaN channel should clamp only that channel
+  // to 0.0f instead of poisoning Y_D and zeroing out the other valid channels.
+  avifTransferFunction hlg_to_gamma;
+  avifTransferFunctionInitLinearToGamma(&hlg_to_gamma,
+                                        AVIF_TRANSFER_CHARACTERISTICS_HLG,
+                                        AVIF_COLOR_PRIMARIES_BT2020);
+  const auto with_nan = ApplyTransfer(hlg_to_gamma, {kNaN, 1.0f, 1.0f});
+  const auto with_zero = ApplyTransfer(hlg_to_gamma, {0.0f, 1.0f, 1.0f});
+  for (int c = 0; c < 3; ++c) {
+    EXPECT_FALSE(std::isnan(with_nan[c]));
+    EXPECT_NEAR(with_nan[c], with_zero[c], 1e-6f);
+  }
+  EXPECT_GT(with_nan[1], 0.0f);
+  EXPECT_GT(with_nan[2], 0.0f);
+}
+
+TEST(TransferCharacteristicsTest, HdrToSmpte428PixelConversionDoesNotOverflow) {
+  avifTransferFunction pq_to_linear;
+  avifTransferFunctionInitGammaToLinear(&pq_to_linear,
+                                        AVIF_TRANSFER_CHARACTERISTICS_PQ,
+                                        AVIF_COLOR_PRIMARIES_BT2020);
+  avifTransferFunction smpte428_to_gamma;
+  avifTransferFunctionInitLinearToGamma(&smpte428_to_gamma,
+                                        AVIF_TRANSFER_CHARACTERISTICS_SMPTE428,
+                                        AVIF_COLOR_PRIMARIES_XYZ);
+
+  float rgba[4] = {1.0f, 0.8f, 0.5f, 1.0f};
+  avifTransferFunctionApply(&pq_to_linear, rgba);
+  avifTransferFunctionApply(&smpte428_to_gamma, rgba);
+  for (int c = 0; c < 3; ++c) {
+    ASSERT_TRUE(std::isfinite(rgba[c]));
+    ASSERT_GE(rgba[c], 0.0f);
+    ASSERT_LE(rgba[c], 1.0f);
+  }
+
+  // Converting the output directly into 8-bit and 16-bit integer RGB pixels
+  // must not assert or trigger float-cast-overflow in avifSetRGBAPixel().
+  for (uint32_t depth : {8u, 16u}) {
+    ImagePtr img(avifImageCreate(1, 1, depth, AVIF_PIXEL_FORMAT_YUV444));
+    ASSERT_NE(img, nullptr);
+    testutil::AvifRgbImage dst(img.get(), depth, AVIF_RGB_FORMAT_RGB);
+    avifRGBColorSpaceInfo dst_info;
+    ASSERT_TRUE(avifGetRGBColorSpaceInfo(&dst, &dst_info));
+    avifSetRGBAPixel(&dst, 0, 0, &dst_info, rgba);
+    float round_trip[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    avifGetRGBAPixel(&dst, 0, 0, &dst_info, round_trip);
+    EXPECT_NEAR(round_trip[0], 1.0f, 1e-3f);
+  }
+}
+
+TEST(TransferCharacteristicsTest, HalfFloatPQAboveOneGainMapSucceeds) {
+  // Build a 1x1 16-bit half-float RGB PQ BT.2020 image containing 2.0f
+  // (IEEE 754 binary16 0x4000), which exceeds the PQ asymptote (~1.996f) if
+  // avifToLinearPQ() does not clamp gamma to [0, 1].
+  GainMapPtr gain_map(avifGainMapCreate());
+  ASSERT_NE(gain_map, nullptr);
+  gain_map->image = avifImageCreate(1, 1, 8, AVIF_PIXEL_FORMAT_YUV444);
+  ASSERT_NE(gain_map->image, nullptr);
+  gain_map->image->yuvRange = AVIF_RANGE_FULL;
+  gain_map->image->matrixCoefficients = AVIF_MATRIX_COEFFICIENTS_IDENTITY;
+  ASSERT_EQ(avifImageAllocatePlanes(gain_map->image, AVIF_PLANES_YUV),
+            AVIF_RESULT_OK);
+  gain_map->image->yuvPlanes[0][0] = 0;
+  gain_map->image->yuvPlanes[1][0] = 0;
+  gain_map->image->yuvPlanes[2][0] = 0;
+  for (int c = 0; c < 3; ++c) {
+    gain_map->gainMapMin[c] = {0, 1};
+    gain_map->gainMapMax[c] = {1, 1};
+    gain_map->gainMapGamma[c] = {1, 1};
+    gain_map->baseOffset[c] = {1, 64};
+    gain_map->alternateOffset[c] = {1, 64};
+  }
+  gain_map->baseHdrHeadroom = {0, 1};
+  gain_map->alternateHdrHeadroom = {1, 1};
+  gain_map->useBaseColorSpace = AVIF_TRUE;
+
+  ImagePtr base_tmpl(avifImageCreate(1, 1, 16, AVIF_PIXEL_FORMAT_YUV444));
+  ASSERT_NE(base_tmpl, nullptr);
+  avifRGBImage base_rgb;
+  avifRGBImageSetDefaults(&base_rgb, base_tmpl.get());
+  base_rgb.format = AVIF_RGB_FORMAT_RGB;
+  base_rgb.depth = 16;
+  base_rgb.isFloat = AVIF_TRUE;
+  ASSERT_EQ(avifRGBImageAllocatePixels(&base_rgb), AVIF_RESULT_OK);
+  uint16_t* const pixels = reinterpret_cast<uint16_t*>(base_rgb.pixels);
+  pixels[0] = 0x4000;  // 2.0f in IEEE 754 half-float
+  pixels[1] = 0x4000;
+  pixels[2] = 0x4000;
+
+  avifRGBImage out_rgb;
+  memset(&out_rgb, 0, sizeof(out_rgb));
+  out_rgb.depth = 8;
+  out_rgb.format = AVIF_RGB_FORMAT_RGB;
+
+  avifContentLightLevelInformationBox clli;
+  memset(&clli, 0, sizeof(clli));
+  avifDiagnostics diag;
+  avifDiagnosticsClearError(&diag);
+
+  const avifResult res = avifRGBImageApplyGainMap(
+      &base_rgb, AVIF_COLOR_PRIMARIES_BT2020, AVIF_TRANSFER_CHARACTERISTICS_PQ,
+      gain_map.get(), /*hdrHeadroom=*/1.0f, AVIF_COLOR_PRIMARIES_BT709,
+      AVIF_TRANSFER_CHARACTERISTICS_SRGB, &out_rgb, &clli, &diag);
+  EXPECT_EQ(res, AVIF_RESULT_OK) << diag.error;
+  if (res == AVIF_RESULT_OK) {
+    EXPECT_NE(out_rgb.pixels, nullptr);
+    if (out_rgb.pixels != nullptr) {
+      EXPECT_EQ(out_rgb.pixels[0], 255u);
+      EXPECT_EQ(out_rgb.pixels[1], 255u);
+      EXPECT_EQ(out_rgb.pixels[2], 255u);
+    }
+  }
+
+  avifRGBImageFreePixels(&out_rgb);
+  avifRGBImageFreePixels(&base_rgb);
+}
+
+TEST(ColorPrimariesTest, NullAndEdgeInputs) {
+  avifColorPrimariesGetValues(AVIF_COLOR_PRIMARIES_BT709, nullptr);
+
+  const char* name = "sentinel";
+  EXPECT_EQ(avifColorPrimariesFind(nullptr, &name),
+            AVIF_COLOR_PRIMARIES_UNKNOWN);
+  EXPECT_EQ(name, nullptr);
+  EXPECT_EQ(avifColorPrimariesFind(nullptr, nullptr),
+            AVIF_COLOR_PRIMARIES_UNKNOWN);
+
+  const float kNaN = std::numeric_limits<float>::quiet_NaN();
+  const float nan_primaries[8] = {kNaN, kNaN, kNaN, kNaN,
+                                  kNaN, kNaN, kNaN, kNaN};
+  name = "sentinel";
+  EXPECT_EQ(avifColorPrimariesFind(nan_primaries, &name),
+            AVIF_COLOR_PRIMARIES_UNKNOWN);
+  EXPECT_EQ(name, nullptr);
+
+  EXPECT_EQ(avifTransferCharacteristicsGetGamma(
+                AVIF_TRANSFER_CHARACTERISTICS_LINEAR, nullptr),
+            AVIF_RESULT_INVALID_ARGUMENT);
+  EXPECT_EQ(avifTransferCharacteristicsFindByGamma(kNaN),
+            AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN);
+  EXPECT_EQ(avifTransferCharacteristicsFindByGamma(
+                std::numeric_limits<float>::infinity()),
+            AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN);
+  EXPECT_EQ(avifTransferCharacteristicsFindByGamma(
+                -std::numeric_limits<float>::infinity()),
+            AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN);
+
+  float kr = -1.0f;
+  float kg = -1.0f;
+  float kb = -1.0f;
+  avifCalcYUVCoefficients(nullptr, &kr, &kg, &kb);
+  EXPECT_NEAR(kr, 0.299f, 1e-6f);
+  EXPECT_NEAR(kb, 0.114f, 1e-6f);
+  EXPECT_NEAR(kr + kg + kb, 1.0f, 1e-6f);
+  avifCalcYUVCoefficients(nullptr, nullptr, nullptr, nullptr);
+
+  avifColorPrimariesComputeYCoeffs(AVIF_COLOR_PRIMARIES_BT709, nullptr);
+  const avifColorPrimaries all_primaries[] = {
+      AVIF_COLOR_PRIMARIES_UNKNOWN,     AVIF_COLOR_PRIMARIES_BT709,
+      AVIF_COLOR_PRIMARIES_UNSPECIFIED, AVIF_COLOR_PRIMARIES_BT470M,
+      AVIF_COLOR_PRIMARIES_BT470BG,     AVIF_COLOR_PRIMARIES_BT601,
+      AVIF_COLOR_PRIMARIES_SMPTE240,    AVIF_COLOR_PRIMARIES_GENERIC_FILM,
+      AVIF_COLOR_PRIMARIES_BT2020,      AVIF_COLOR_PRIMARIES_XYZ,
+      AVIF_COLOR_PRIMARIES_SMPTE431,    AVIF_COLOR_PRIMARIES_SMPTE432,
+      AVIF_COLOR_PRIMARIES_EBU3213,
+  };
+  for (const avifColorPrimaries cp : all_primaries) {
+    float coeffs[3] = {-1.0f, -1.0f, -1.0f};
+    avifColorPrimariesComputeYCoeffs(cp, coeffs);
+    EXPECT_TRUE(std::isfinite(coeffs[0]));
+    EXPECT_TRUE(std::isfinite(coeffs[1]));
+    EXPECT_TRUE(std::isfinite(coeffs[2]));
+    EXPECT_GE(coeffs[0], 0.0f);
+    EXPECT_GT(coeffs[1], 0.0f);
+    EXPECT_GE(coeffs[2], 0.0f);
+    EXPECT_NEAR(coeffs[0] + coeffs[1] + coeffs[2], 1.0f, 1e-5f);
+  }
+
+  avifTransferFunctionInitGammaToLinear(
+      nullptr, AVIF_TRANSFER_CHARACTERISTICS_SRGB, AVIF_COLOR_PRIMARIES_BT709);
+  avifTransferFunctionInitLinearToGamma(
+      nullptr, AVIF_TRANSFER_CHARACTERISTICS_HLG, AVIF_COLOR_PRIMARIES_BT2020);
+  float rgb[3] = {0.25f, 0.5f, 0.75f};
+  avifTransferFunctionApply(nullptr, rgb);
+  avifTransferFunction tf;
+  avifTransferFunctionInitGammaToLinear(&tf, AVIF_TRANSFER_CHARACTERISTICS_SRGB,
+                                        AVIF_COLOR_PRIMARIES_BT709);
+  avifTransferFunctionApply(&tf, nullptr);
+  avifTransferFunction zero_tf;
+  memset(&zero_tf, 0, sizeof(zero_tf));
+  avifTransferFunctionApply(&zero_tf, rgb);
+  EXPECT_EQ(rgb[0], 0.25f);
+  EXPECT_EQ(rgb[1], 0.5f);
+  EXPECT_EQ(rgb[2], 0.75f);
 }
 
 }  // namespace
