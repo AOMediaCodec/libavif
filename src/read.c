@@ -6205,6 +6205,34 @@ static avifResult avifReadCodecConfigProperty(avifImage * image, const avifPrope
     return AVIF_RESULT_OK;
 }
 
+static avifResult avifDecoderCopyOpaqueProperties(avifImage * image, const avifPropertyArray * properties)
+{
+    size_t opaqueCount = 0;
+    for (uint32_t i = 0; i < properties->count; ++i) {
+        if (properties->prop[i].isOpaque) {
+            ++opaqueCount;
+        }
+    }
+    if (opaqueCount == 0) {
+        return AVIF_RESULT_OK;
+    }
+
+    avifImageItemProperty * dstProperties = NULL;
+    AVIF_CHECKRES(avifImageExtendProperties(image, opaqueCount, &dstProperties));
+    size_t dstIndex = 0;
+    for (uint32_t i = 0; i < properties->count; ++i) {
+        const avifProperty * property = &properties->prop[i];
+        if (property->isOpaque) {
+            avifImageItemProperty * dst = &dstProperties[dstIndex++];
+            memcpy(dst->boxtype, property->type, sizeof(dst->boxtype));
+            memcpy(dst->usertype, property->u.opaque.usertype, sizeof(dst->usertype));
+            const avifRWData * payload = &property->u.opaque.boxPayload;
+            AVIF_CHECKRES(avifRWDataSet(&dst->boxPayload, payload->data, payload->size));
+        }
+    }
+    return AVIF_RESULT_OK;
+}
+
 avifResult avifDecoderReset(avifDecoder * decoder)
 {
     avifDiagnosticsClearError(&decoder->diag);
@@ -6804,28 +6832,10 @@ avifResult avifDecoderReset(avifDecoder * decoder)
     }
 
     // Expose as raw bytes all other properties that libavif does not care about.
-    for (size_t i = 0; i < colorProperties->count; ++i) {
-        const avifProperty * property = &colorProperties->prop[i];
-        if (property->isOpaque) {
-            AVIF_CHECKRES(avifImagePushProperty(decoder->image,
-                                                property->type,
-                                                property->u.opaque.usertype,
-                                                property->u.opaque.boxPayload.data,
-                                                property->u.opaque.boxPayload.size));
-        }
-    }
+    AVIF_CHECKRES(avifDecoderCopyOpaqueProperties(decoder->image, colorProperties));
 
     if (gainMapProperties) {
-        for (size_t i = 0; i < gainMapProperties->count; ++i) {
-            const avifProperty * property = &gainMapProperties->prop[i];
-            if (property->isOpaque) {
-                AVIF_CHECKRES(avifImagePushProperty(decoder->image->gainMap->image,
-                                                    property->type,
-                                                    property->u.opaque.usertype,
-                                                    property->u.opaque.boxPayload.data,
-                                                    property->u.opaque.boxPayload.size));
-            }
-        }
+        AVIF_CHECKRES(avifDecoderCopyOpaqueProperties(decoder->image->gainMap->image, gainMapProperties));
     }
     return AVIF_RESULT_OK;
 }

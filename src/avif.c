@@ -385,23 +385,36 @@ avifResult avifImageSetMetadataXMP(avifImage * image, const uint8_t * xmp, size_
     return avifRWDataSet(&image->xmp, xmp, xmpSize);
 }
 
-avifResult avifImagePushProperty(avifImage * image, const uint8_t boxtype[4], const uint8_t usertype[16], const uint8_t * boxPayload, size_t boxPayloadSize)
+avifResult avifImageExtendProperties(avifImage * image, size_t additionalCount, avifImageItemProperty ** outProperties)
 {
-    AVIF_CHECKERR(image->numProperties < SIZE_MAX / sizeof(avifImageItemProperty), AVIF_RESULT_INVALID_ARGUMENT);
-    // Shallow copy the current properties.
-    const size_t numProperties = image->numProperties + 1;
-    avifImageItemProperty * const properties = (avifImageItemProperty *)avifAlloc(numProperties * sizeof(properties[0]));
+    if (additionalCount == 0) {
+        return AVIF_RESULT_OK;
+    }
+    const size_t maxProperties = SIZE_MAX / sizeof(avifImageItemProperty);
+    AVIF_CHECKERR((image->numProperties <= maxProperties) && (additionalCount <= maxProperties - image->numProperties),
+                  AVIF_RESULT_INVALID_ARGUMENT);
+    // Shallow copy the current properties and zero-initialize the new slots.
+    const size_t numProperties = image->numProperties + additionalCount;
+    avifImageItemProperty * const properties = (avifImageItemProperty *)avifCalloc(numProperties, sizeof(properties[0]));
     AVIF_CHECKERR(properties != NULL, AVIF_RESULT_OUT_OF_MEMORY);
     if (image->numProperties != 0) {
         memcpy(properties, image->properties, image->numProperties * sizeof(properties[0]));
     }
     // Free the old array and replace it by the new one.
     avifFree(image->properties);
+    const size_t oldNumProperties = image->numProperties;
     image->properties = properties;
     image->numProperties = numProperties;
-    // Set the new property.
-    avifImageItemProperty * const property = &image->properties[image->numProperties - 1];
-    memset(property, 0, sizeof(*property));
+    if (outProperties != NULL) {
+        *outProperties = &image->properties[oldNumProperties];
+    }
+    return AVIF_RESULT_OK;
+}
+
+avifResult avifImagePushProperty(avifImage * image, const uint8_t boxtype[4], const uint8_t usertype[16], const uint8_t * boxPayload, size_t boxPayloadSize)
+{
+    avifImageItemProperty * property = NULL;
+    AVIF_CHECKRES(avifImageExtendProperties(image, 1, &property));
     memcpy(property->boxtype, boxtype, sizeof(property->boxtype));
     memcpy(property->usertype, usertype, sizeof(property->usertype));
     AVIF_CHECKRES(avifRWDataSet(&property->boxPayload, boxPayload, boxPayloadSize));
