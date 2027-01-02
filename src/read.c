@@ -2113,6 +2113,11 @@ static avifResult avifParseItemLocationBox(avifMeta * meta, const uint8_t * raw,
     } else {
         AVIF_CHECKERR(avifROStreamReadU32(&s, &itemCount), AVIF_RESULT_BMFF_PARSE_FAILED); // unsigned int(32) item_count;
     }
+    // Check for an excessive item_count.
+    if (itemCount > 0x10000) {
+        avifDiagnosticsPrintf(diag, "Box[iloc] has a huge item_count %u", itemCount);
+        return AVIF_RESULT_BMFF_PARSE_FAILED;
+    }
     for (uint32_t i = 0; i < itemCount; ++i) {
         uint32_t itemID;
         if (version < 2) {
