@@ -90,7 +90,9 @@ avifBool avifArrayCreate(void * arrayStruct, uint32_t elementSize, uint32_t init
     arr->elementSize = elementSize ? elementSize : 1;
     arr->count = 0;
     arr->capacity = initialCapacity;
-    if (arr->capacity > SIZE_MAX / arr->elementSize) {
+    // An initialCapacity of 0 is an invalid argument: every caller creates its array with room for
+    // at least one element.
+    if (arr->capacity == 0 || arr->capacity > SIZE_MAX / arr->elementSize) {
         arr->ptr = NULL;
         arr->capacity = 0;
         return AVIF_FALSE;
@@ -114,16 +116,21 @@ void * avifArrayPush(void * arrayStruct)
         if (oldByteCount > SIZE_MAX / 2 || arr->capacity > UINT32_MAX / 2) {
             return NULL;
         }
-        size_t newByteCount = oldByteCount * 2;
+        // Doubling a capacity of 0 leaves it at 0, which would return an element lying outside of
+        // the allocation, so grow to a single element instead.
+        const uint32_t newCapacity = (arr->capacity == 0) ? 1 : (arr->capacity * 2);
+        size_t newByteCount = (size_t)arr->elementSize * newCapacity;
         uint8_t * newPtr = (uint8_t *)avifAlloc(newByteCount);
         if (newPtr == NULL) {
             return NULL;
         }
         arr->ptr = newPtr;
-        memset(arr->ptr + oldByteCount, 0, oldByteCount);
-        memcpy(arr->ptr, oldPtr, oldByteCount);
-        arr->capacity *= 2;
-        avifFree(oldPtr);
+        memset(arr->ptr + oldByteCount, 0, newByteCount - oldByteCount);
+        if (oldPtr != NULL) {
+            memcpy(arr->ptr, oldPtr, oldByteCount);
+            avifFree(oldPtr);
+        }
+        arr->capacity = newCapacity;
     }
     ++arr->count;
     return &arr->ptr[(arr->count - 1) * (size_t)arr->elementSize];
