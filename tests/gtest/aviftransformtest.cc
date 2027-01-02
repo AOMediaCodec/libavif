@@ -1,6 +1,8 @@
 // Copyright 2025 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <algorithm>
+
 #include "avif/avif.h"
 #include "aviftest_helpers.h"
 #include "gtest/gtest.h"
@@ -73,6 +75,30 @@ TEST(TransformTest, ClapIrotImirNonEssential) {
   ASSERT_NE(decoder, nullptr);
   ASSERT_EQ(avifDecoderSetIOFile(decoder.get(), path.c_str()), AVIF_RESULT_OK);
   ASSERT_EQ(avifDecoderParse(decoder.get()), AVIF_RESULT_BMFF_PARSE_FAILED);
+}
+
+TEST(TransformTest, TransformAssociationOrder) {
+  testutil::AvifRwData file = testutil::ReadFile(
+      std::string(data_path) + "clap_irot_imir_non_essential.avif");
+  // The last three associations of the first ipma entry in this fixture
+  // reference clap, irot and imir. Mark them essential before permuting them.
+  constexpr size_t kOffset = 473;
+  ASSERT_GE(file.size, kOffset + 3);
+  uint8_t* const properties = file.data + kOffset;
+  for (int i = 0; i < 3; ++i) {
+    ASSERT_EQ(properties[i], 5 + i);
+    properties[i] |= 0x80;
+  }
+
+  do {
+    DecoderPtr decoder(avifDecoderCreate());
+    ASSERT_NE(decoder, nullptr);
+    ASSERT_EQ(avifDecoderSetIOMemory(decoder.get(), file.data, file.size),
+              AVIF_RESULT_OK);
+    const bool ordered = std::is_sorted(properties, properties + 3);
+    EXPECT_EQ(avifDecoderParse(decoder.get()),
+              ordered ? AVIF_RESULT_OK : AVIF_RESULT_BMFF_PARSE_FAILED);
+  } while (std::next_permutation(properties, properties + 3));
 }
 
 TEST(TransformTest, ClopIrotImor) {
