@@ -70,6 +70,9 @@ jobs:
         run: >
           cmake -A x64 -S . -B build
           -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF
+          -DCMAKE_C_FLAGS_RELEASE_INIT=/guard:cf
+          -DCMAKE_CXX_FLAGS_RELEASE_INIT=/guard:cf
+          -DCMAKE_EXE_LINKER_FLAGS_RELEASE_INIT=/GUARD:CF
           -DAVIF_CODEC_AOM=LOCAL -DAVIF_CODEC_AOM_ENCODE=ON
           -DAVIF_CODEC_AOM_DECODE=OFF -DAVIF_CODEC_DAV1D=LOCAL
           -DAVIF_LIBYUV=LOCAL -DAVIF_LIBSHARPYUV=LOCAL
@@ -81,6 +84,18 @@ jobs:
         env:
           CL: /MP
         run: cmake --build build --config Release --parallel
+      - name: Verify Control Flow Guard
+        shell: pwsh
+        run: |
+          $executables = @(Get-ChildItem -LiteralPath build/Release -Filter '*.exe' -File)
+          if ($executables.Count -eq 0) { throw 'No Windows release executables were built.' }
+          foreach ($executable in $executables) {
+            $metadata = dumpbin /headers /loadconfig $executable.FullName | Out-String
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            if ($metadata -notmatch 'CF instrumented' -or $metadata -notmatch 'FID table present') {
+              throw "Control Flow Guard metadata is missing from $($executable.Name)."
+            }
+          }
       - name: Archive artifacts
         uses: thedoctor0/zip-release@b57d897cb5d60cb78b51a507f63fa184cfe35554 # 0.7.6
         with:
