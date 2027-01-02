@@ -93,6 +93,24 @@ function(merge_static_libs target in_target)
             COMMENT "Merge static libraries with libtool"
             COMMAND xcrun libtool -static -o $<TARGET_FILE:${target}> -no_warning_for_no_symbols ${libs}
         )
+    elseif(MSVC) # Both cl and clang-cl.
+        if(CMAKE_LIBTOOL)
+            set(BUNDLE_TOOL ${CMAKE_LIBTOOL})
+        elseif(CMAKE_C_COMPILER_ID STREQUAL "Clang")
+            find_program(BUNDLE_TOOL llvm-lib HINTS "${CMAKE_C_COMPILER}/..")
+        else()
+            find_program(BUNDLE_TOOL lib HINTS "${CMAKE_C_COMPILER}/..")
+        endif()
+        if(NOT BUNDLE_TOOL)
+            message(FATAL_ERROR "Cannot locate lib.exe to bundle libraries")
+        endif()
+
+        add_custom_command(
+            TARGET ${target}
+            POST_BUILD
+            COMMENT "Merge static libraries with lib.exe"
+            COMMAND ${BUNDLE_TOOL} /NOLOGO /OUT:$<TARGET_FILE:${target}> ${libs}
+        )
     elseif(CMAKE_C_COMPILER_ID MATCHES "^(Clang|GNU|Intel|IntelLLVM)$")
         add_custom_command(
             TARGET ${target}
@@ -112,23 +130,6 @@ function(merge_static_libs target in_target)
             COMMAND ${CMAKE_COMMAND} -E echo END >>script.ar
             COMMAND ${CMAKE_AR} -M <script.ar
             COMMAND ${CMAKE_COMMAND} -E remove script.ar
-        )
-    elseif(MSVC)
-        if(CMAKE_LIBTOOL)
-            set(BUNDLE_TOOL ${CMAKE_LIBTOOL})
-        else()
-            find_program(BUNDLE_TOOL lib HINTS "${CMAKE_C_COMPILER}/..")
-
-            if(NOT BUNDLE_TOOL)
-                message(FATAL_ERROR "Cannot locate lib.exe to bundle libraries")
-            endif()
-        endif()
-
-        add_custom_command(
-            TARGET ${target}
-            POST_BUILD
-            COMMENT "Merge static libraries with lib.exe"
-            COMMAND ${BUNDLE_TOOL} /NOLOGO /OUT:$<TARGET_FILE:${target}> ${libs}
         )
     else()
         message(FATAL_ERROR "Unsupported platform for static link merging")
