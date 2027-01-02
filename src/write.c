@@ -2687,13 +2687,17 @@ static avifBool avifEncoderIsMiniCompatible(const avifEncoder * encoder)
             assert(item->itemCategory == AVIF_ITEM_COLOR); // Cannot be differentiated from the primary item by its itemCategory.
             continue; // The tone mapping derived image item can be represented in the MinimizedImageBox.
         }
-        if (!memcmp(item->type, "mime", 4) && !memcmp(item->infeName, "XMP", item->infeNameSize)) {
+        if (!memcmp(item->type, "mime", 4) && item->infeNameSize == 4 && !memcmp(item->infeName, "XMP", 4)) {
             assert(item->metadataPayload.size == encoder->data->imageMetadata->xmp.size);
             continue; // XMP metadata can be stored in the MinimizedImageBox.
         }
-        if (!memcmp(item->type, "Exif", 4) && !memcmp(item->infeName, "Exif", item->infeNameSize)) {
+        if (!memcmp(item->type, "Exif", 4) && item->infeNameSize == 5 && !memcmp(item->infeName, "Exif", 5)) {
             assert(item->metadataPayload.size == encoder->data->imageMetadata->exif.size + 4);
-            const uint32_t exif_tiff_header_offset = *(uint32_t *)item->metadataPayload.data;
+            if (item->metadataPayload.size < sizeof(uint32_t)) {
+                return AVIF_FALSE;
+            }
+            uint32_t exif_tiff_header_offset;
+            memcpy(&exif_tiff_header_offset, item->metadataPayload.data, sizeof(exif_tiff_header_offset));
             if (exif_tiff_header_offset != 0) {
                 return AVIF_FALSE;
             }
