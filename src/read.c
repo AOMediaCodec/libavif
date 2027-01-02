@@ -7067,9 +7067,12 @@ static avifResult avifDecoderApplySampleTransformForPlanesImpl(const avifDecoder
                 category += AVIF_SAMPLE_TRANSFORM_MAX_NUM_EXTRA_INPUT_IMAGE_ITEMS;
             }
             const avifTileInfo * info = &decoder->data->tileInfos[category];
-            AVIF_ASSERT_OR_RETURN(info != NULL);
+            // Dereferencing tiles.tile[info->firstTileIndex] is only valid if
+            // this category produced tiles. firstTileIndex equals tiles.count
+            // (one past the end) for categories without tiles.
+            AVIF_CHECKERR(info->tileCount > 0, AVIF_RESULT_DECODE_SAMPLE_TRANSFORM_FAILED);
             const avifTile * firstTile = &decoder->data->tiles.tile[info->firstTileIndex];
-            AVIF_ASSERT_OR_RETURN(firstTile != NULL && firstTile->image != NULL);
+            AVIF_ASSERT_OR_RETURN(firstTile->image != NULL);
             if (info->tileCount == 1) {
                 inputImages[i] = firstTile->image;
             } else {
