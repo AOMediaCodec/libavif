@@ -62,6 +62,10 @@ Red Hat-based distributions:
 ```sh
 sudo yum -y install libavif
 ```
+SLES and openSUSE:
+```sh
+sudo zypper install libavif-devel
+```
 
 ### MinGW
 
