@@ -170,26 +170,31 @@ static void writeBigEndianU32(uint8_t * data, uint32_t value)
 
 static avifBool putS15Fixed16(uint8_t * data, double value)
 {
-    value = round(value * 65536);
-    if (value > INT32_MAX || value < INT32_MIN) {
+    if (!isfinite(value)) {
+        return AVIF_FALSE;
+    }
+    value = round(value * 65536.0);
+    if (!isfinite(value) || value > (double)INT32_MAX || value < (double)INT32_MIN) {
         return AVIF_FALSE;
     }
 
-    int32_t fixed = (int32_t)value;
-    // reinterpret into uint32_t to ensure the exact bits are written.
-    writeBigEndianU32(data, *(uint32_t *)&fixed);
+    const int32_t fixed = (int32_t)value;
+    writeBigEndianU32(data, (uint32_t)fixed);
 
     return AVIF_TRUE;
 }
 
 static avifBool putU8Fixed8(uint8_t * data, float value)
 {
-    value = roundf(value * 256);
-    if (value > UINT16_MAX || value < 1) {
+    if (!isfinite(value)) {
+        return AVIF_FALSE;
+    }
+    value = roundf(value * 256.0f);
+    if (!isfinite(value) || value > (float)UINT16_MAX || value < 1.0f) {
         return AVIF_FALSE;
     }
 
-    uint16_t fixed = (uint16_t)value;
+    const uint16_t fixed = (uint16_t)value;
     writeBigEndianU16(data, fixed);
     return AVIF_TRUE;
 }
@@ -213,7 +218,7 @@ static avifBool putColorant(uint8_t * data, const double XYZ[3])
 
 static avifBool xyToXYZ(const float xy[2], double XYZ[3])
 {
-    if (fabsf(xy[1]) < small) {
+    if (!isfinite(xy[0]) || !isfinite(xy[1]) || fabsf(xy[1]) < small) {
         return AVIF_FALSE;
     }
 
@@ -230,7 +235,7 @@ static avifBool matInv(const double M[3][3], double I[3][3])
 {
     double det = M[0][0] * (M[1][1] * M[2][2] - M[2][1] * M[1][2]) - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0]) +
                  M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0]);
-    if (fabs(det) < small) {
+    if (!isfinite(det) || fabs(det) < small) {
         return AVIF_FALSE;
     }
     det = 1 / det;
@@ -369,6 +374,15 @@ static const double lmsD50[3] = { 0.996284, 1.02043, 0.818644 };
 
 avifBool avifGenerateRGBICC(avifRWData * icc, float gamma, const float primaries[8])
 {
+    if (!icc || !primaries) {
+        return AVIF_FALSE;
+    }
+    for (int i = 0; i < 8; ++i) {
+        if (!isfinite(primaries[i])) {
+            return AVIF_FALSE;
+        }
+    }
+
     uint8_t buffer[sizeof(iccColorTemplate)];
     memcpy(buffer, iccColorTemplate, sizeof(iccColorTemplate));
 
@@ -407,7 +421,7 @@ avifBool avifGenerateRGBICC(avifRWData * icc, float gamma, const float primaries
     double lms[3];
     vecMul(bradford, whitePointXYZ, lms);
     for (int i = 0; i < 3; ++i) {
-        if (fabs(lms[i]) < small) {
+        if (!isfinite(lms[i]) || fabs(lms[i]) < small) {
             return AVIF_FALSE;
         }
         lms[i] = lmsD50[i] / lms[i];
@@ -455,6 +469,10 @@ avifBool avifGenerateRGBICC(avifRWData * icc, float gamma, const float primaries
 
 avifBool avifGenerateGrayICC(avifRWData * icc, float gamma, const float white[2])
 {
+    if (!icc || !white) {
+        return AVIF_FALSE;
+    }
+
     uint8_t buffer[sizeof(iccGrayTemplate)];
     memcpy(buffer, iccGrayTemplate, sizeof(iccGrayTemplate));
 

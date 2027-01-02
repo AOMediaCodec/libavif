@@ -10,6 +10,7 @@
 
 #include <ctype.h>
 #include <limits.h>
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -84,7 +85,9 @@ static avifBool avifCopyRawProfile(const char * profile, size_t profileLength, a
                 char * lengthEnd;
                 const long expectedLength = strtol(lengthStart, &lengthEnd, 10);
                 if (lengthEnd != &profile[i]) {
-                    fprintf(stderr, "Metadata extraction failed: malformed raw profile, expected '\\n' but got '\\x%.2X'\n", *lengthEnd);
+                    fprintf(stderr,
+                            "Metadata extraction failed: malformed raw profile, expected '\\n' but got '\\x%.2X'\n",
+                            (unsigned char)*lengthEnd);
                     return AVIF_FALSE;
                 }
                 // No need to check for errno. Just make sure expectedLength is not LONG_MIN and not LONG_MAX.
@@ -105,6 +108,9 @@ static avifBool avifCopyRawProfile(const char * profile, size_t profileLength, a
 
 static avifBool avifRemoveHeader(const avifROData * header, avifRWData * payload)
 {
+    if (!header || !payload || !header->data || !payload->data) {
+        return AVIF_FALSE;
+    }
     if (payload->size > header->size && !memcmp(payload->data, header->data, header->size)) {
         memmove(payload->data, payload->data + header->size, payload->size - header->size);
         payload->size -= header->size;
@@ -157,6 +163,9 @@ static avifBool avifExtractExifAndXMP(png_structp png, png_infop info, avifBool 
     png_textp text = NULL;
     const png_uint_32 numTextChunks = png_get_text(png, info, &text, NULL);
     for (png_uint_32 i = 0; (!*ignoreExif || !*ignoreXMP) && (i < numTextChunks); ++i, ++text) {
+        if (!text->key) {
+            continue;
+        }
         png_size_t textLength = text->text_length;
         if ((text->compression == PNG_ITXT_COMPRESSION_NONE) || (text->compression == PNG_ITXT_COMPRESSION_zTXt)) {
             textLength = text->itxt_length;
@@ -194,7 +203,7 @@ static avifBool avifExtractExifAndXMP(png_structp png, png_infop info, avifBool 
                 avifRWDataFree(&metadata); // Discard chunk.
             }
         } else if (!*ignoreXMP && !strcmp(text->key, "XML:com.adobe.xmp")) {
-            if (textLength == 0) {
+            if (textLength == 0 || !text->text) {
                 fprintf(stderr, "XMP extraction failed: empty XML:com.adobe.xmp payload\n");
                 return AVIF_FALSE;
             }
@@ -246,7 +255,7 @@ static int avifPNGReadUnknownChunk(png_structp png_ptr, png_unknown_chunkp chunk
     avifUnknownCicpChunkData * data = (avifUnknownCicpChunkData *)png_get_user_chunk_ptr(png_ptr);
     avifImage * avif = data->avif;
     if (!memcmp(chunk->name, "cICP", 4)) {
-        if (chunk->size >= 4) {
+        if (chunk->data && chunk->size >= 4) {
             data->cicpChunkRead = AVIF_TRUE;
             avifSetPNGCicp(avif, chunk->data[0], chunk->data[1], chunk->data[2], chunk->data[3]);
         }
@@ -324,8 +333,12 @@ static avifBool avifPNGReadImpl(FILE * f,
     png_set_sig_bytes(png, 8);
     png_read_info(png, info);
 
-    int rawWidth = png_get_image_width(png, info);
-    int rawHeight = png_get_image_height(png, info);
+    const uint32_t rawWidth = png_get_image_width(png, info);
+    const uint32_t rawHeight = png_get_image_height(png, info);
+    if (rawWidth == 0 || rawHeight == 0) {
+        fprintf(stderr, "Invalid PNG dimensions (%u x %u): %s\n", rawWidth, rawHeight, inputFilename);
+        goto cleanup;
+    }
     png_byte rawColorType = png_get_color_type(png, info);
     png_byte rawBitDepth = png_get_bit_depth(png, info);
 
@@ -444,7 +457,7 @@ static avifBool avifPNGReadImpl(FILE * f,
             double gamma;
             double wX, wY, rX, rY, gX, gY, bX, bY;
             float primaries[8];
-            if (png_get_gAMA(png, info, &gamma) == PNG_INFO_gAMA) {
+            if (png_get_gAMA(png, info, &gamma) == PNG_INFO_gAMA && isfinite(gamma) && gamma > 0.0) {
                 gamma = 1.0 / gamma;
                 avif->transferCharacteristics = avifTransferCharacteristicsFindByGamma((float)gamma);
                 if (avif->transferCharacteristics == AVIF_TRANSFER_CHARACTERISTICS_UNKNOWN) {
@@ -547,7 +560,7 @@ static avifBool avifPNGReadImpl(FILE * f,
         fprintf(stderr, "avifPNGRead internal error: rowBytes mismatch libavif %u vs libpng %" AVIF_FMT_ZU "\n", rgb.rowBytes, rowBytes);
         goto cleanup;
     }
-    rowPointers = (png_bytep *)malloc(sizeof(png_bytep) * rgb.height);
+    rowPointers = (png_bytep *)calloc(rgb.height, sizeof(png_bytep));
     if (rowPointers == NULL) {
         fprintf(stderr, "avifPNGRead internal error: memory allocation failure");
         goto cleanup;
@@ -782,6 +795,10 @@ avifBool avifPNGWrite(const char * outputFilename, const avifImage * avif, uint3
 
     const avifBool hasIcc = avif->icc.data && (avif->icc.size > 0);
     if (hasIcc) {
+        if (avif->icc.size > UINT32_MAX) {
+            fprintf(stderr, "Error writing PNG: ICC profile is too big\n");
+            goto cleanup;
+        }
         // If there is an ICC profile, the CICP values are irrelevant and only the ICC profile
         // is written. If we could extract the primaries/transfer curve from the ICC profile,
         // then they could be written in cHRM/gAMA chunks.
@@ -889,7 +906,7 @@ avifBool avifPNGWrite(const char * outputFilename, const avifImage * avif, uint3
         png_write_chunk(png, cicp, cicpData, 4);
     }
 
-    rowPointers = (png_bytep *)malloc(sizeof(png_bytep) * height);
+    rowPointers = (png_bytep *)calloc(height, sizeof(png_bytep));
     if (rowPointers == NULL) {
         fprintf(stderr, "Error writing PNG: memory allocation failure");
         goto cleanup;

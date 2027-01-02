@@ -1,6 +1,8 @@
 // Copyright 2022 Google LLC
 // SPDX-License-Identifier: BSD-2-Clause
 
+#include <cstring>
+#include <limits>
 #include <string>
 
 #include "avif/avif.h"
@@ -461,6 +463,54 @@ TEST(ImageSizeLimitTest, AllFormats) {
       }
     }
   }
+}
+
+TEST(ICCTest, NonFiniteAndOutOfRangeInputs) {
+  float primaries[8];
+  avifColorPrimariesGetValues(AVIF_COLOR_PRIMARIES_BT709, primaries);
+  testutil::AvifRwData icc;
+
+  // Non-finite gamma/primaries previously bypassed range checks (NaN compares
+  // false for both > and <) and triggered float-cast-overflow UB in
+  // putU8Fixed8()/putS15Fixed16().
+  const float kBadGammas[] = {
+      std::numeric_limits<float>::quiet_NaN(),
+      std::numeric_limits<float>::infinity(),
+      -std::numeric_limits<float>::infinity(),
+      0.0f,
+      -2.2f,
+      1e30f,
+  };
+  for (float gamma : kBadGammas) {
+    EXPECT_EQ(avifGenerateRGBICC(&icc, gamma, primaries), AVIF_FALSE);
+    EXPECT_EQ(avifGenerateGrayICC(&icc, gamma, &primaries[6]), AVIF_FALSE);
+  }
+
+  for (int i = 0; i < 8; ++i) {
+    float bad_primaries[8];
+    std::memcpy(bad_primaries, primaries, sizeof(primaries));
+    bad_primaries[i] = std::numeric_limits<float>::quiet_NaN();
+    EXPECT_EQ(avifGenerateRGBICC(&icc, 2.2f, bad_primaries), AVIF_FALSE);
+
+    bad_primaries[i] = std::numeric_limits<float>::infinity();
+    EXPECT_EQ(avifGenerateRGBICC(&icc, 2.2f, bad_primaries), AVIF_FALSE);
+  }
+
+  const float kNanWhite[2] = {std::numeric_limits<float>::quiet_NaN(), 0.329f};
+  EXPECT_EQ(avifGenerateGrayICC(&icc, 2.2f, kNanWhite), AVIF_FALSE);
+  const float kZeroYWhite[2] = {0.3127f, 0.0f};
+  EXPECT_EQ(avifGenerateGrayICC(&icc, 2.2f, kZeroYWhite), AVIF_FALSE);
+}
+
+TEST(ICCTest, NullInputs) {
+  float primaries[8];
+  avifColorPrimariesGetValues(AVIF_COLOR_PRIMARIES_BT709, primaries);
+  testutil::AvifRwData icc;
+
+  EXPECT_EQ(avifGenerateRGBICC(nullptr, 2.2f, primaries), AVIF_FALSE);
+  EXPECT_EQ(avifGenerateRGBICC(&icc, 2.2f, nullptr), AVIF_FALSE);
+  EXPECT_EQ(avifGenerateGrayICC(nullptr, 2.2f, &primaries[6]), AVIF_FALSE);
+  EXPECT_EQ(avifGenerateGrayICC(&icc, 2.2f, nullptr), AVIF_FALSE);
 }
 
 //------------------------------------------------------------------------------
